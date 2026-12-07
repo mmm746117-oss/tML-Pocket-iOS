@@ -1,0 +1,16 @@
+# iPad tModLoader qualification
+
+## Phase 1 — safe import and runtime baseline
+
+- Upstream already provides a native document picker, staged desktop Content ZIP import, official tModLoader release download, and a native CoreCLR/Metal/MonoMod self-test. See [iOS documentation](docs/ios-poc.md).
+- Installed App Store package inspection and native mobile conversion are unavailable. Do not attempt to bypass the iOS sandbox, store ownership, or DRM.
+- The iOS mobile card now explains this limitation and exposes a picker for already converted, authorized Content ZIPs only. A minimal XNB image-header preflight rejects obvious incompatible imports before replacing existing content. This is not a full manifest, provenance, or gameplay validation.
+- Host regression tests are run by the IPA build script; CI and device results remain pending.
+
+## Phase 2 — converter feasibility (not implemented)
+
+The Android converter depends on a Unity bundle and resource stream, a version-specific inventory/texture layout, XACT metadata, target tML effects, generated UI textures, and Android-specific extraction/JNI/build glue. Its native converter core may be portable but the iOS game resource layout and authorized access are unverified. First obtain a user-authorized resource-only fixture or its non-proprietary format metadata, then establish format/profile compatibility, port the native library separately from Android JNI, and qualify output against a matching reference. Never commit or distribute game assets.
+
+## Device gate (no game files needed)
+
+Open the iOS JIT sheet, run Runtime & Metal Self-Test, export the report with device, RAM and JIT mode. Try the supported No-JIT mode separately if JIT is inactive. After runtime qualification and compatible authorized assets, test vanilla launch, world creation, save/reload, then small mods and Calamity. No claim of a successful gameplay launch yet.

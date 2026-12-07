@@ -28,6 +28,13 @@ export function NativeGamesPage() {
   const launcher = useLauncher();
   const { openDialog, closeDialog, notify } = launcher;
   const { importFile, installedVersions } = useNativeActions(launcher);
+  const isIos = (window as { LauncherNative?: { platform?: string } }).LauncherNative?.platform === 'ios';
+  const importConvertedMobileContent = () => {
+    closeDialog(false);
+    void nativeRequest('import.pick', { kind: 'terraria-mobile-content' }).then((imported) => {
+      if (imported) notify('Content imported. Format preflight passed; gameplay compatibility is not yet verified.');
+    }).catch((failure: Error) => notify(failure.message));
+  };
   const [library, setLibrary] = useState<'terraria' | 'tml'>('terraria');
   const [gogAccount, setGogAccount] = useState<{ phase: string; owned: boolean } | null>(null);
   const gogOwned = gogAccount?.phase === 'ready' && gogAccount.owned;
@@ -67,6 +74,11 @@ export function NativeGamesPage() {
   const [peStatus, setPeStatus] = useState<'checking' | 'missing' | 'unsupported' | 'ready' | 'error'>('checking');
   useEffect(() => {
     if (library !== 'terraria') return;
+    if (isIos) {
+      detectedPackage.current = undefined;
+      setPeStatus('unsupported');
+      return;
+    }
     let generation = 0;
     const inspect = async () => {
       if (document.hidden) return;
@@ -90,7 +102,7 @@ export function NativeGamesPage() {
       window.removeEventListener('focus', inspect);
       document.removeEventListener('visibilitychange', inspect);
     };
-  }, [library]);
+  }, [library, isIos]);
   const availableVersions = nativeState?.installedVersions?.filter((version) => version.available) ?? [];
   const selectedVersion = availableVersions.find((version) => version.active);
   const [switchingVersion, setSwitchingVersion] = useState(false);
@@ -100,6 +112,15 @@ export function NativeGamesPage() {
   const installedEditions = nativeState?.installedTerraria ?? [];
   const install = (source: TerrariaSource) => {
     if (source === 'android') {
+      if (isIos) {
+        openDialog({
+          title: 'Terraria mobile on iOS',
+          description: 'Installed App Store apps cannot be scanned. Native mobile asset conversion is not implemented.',
+          body: <p>Only import a ZIP containing already converted, legally obtained desktop-compatible Content/Images XNB resources. Raw mobile packages are not supported. Use the iOS JIT diagnostics sheet to test the runtime without game files.</p>,
+          actions: <Button disabled={nativeState?.busy} onClick={importConvertedMobileContent}>Import converted Content ZIP</Button>,
+        });
+        return;
+      }
       openDialog({
         title: 'Terraria PE',
         description: t('本机 Terraria 资源'),
@@ -200,7 +221,14 @@ export function NativeGamesPage() {
                         }}>{t(installed ? '管理' : '安装游戏')}</Button>
                       </div>
                     </header>
-                    {source === 'android' ? (
+                    {source === 'android' && isIos ? (
+                      <>
+                        <Button className="edition-action" disabled={disabled} onClick={importConvertedMobileContent}>
+                          <EditionIcon name="folder" />Import converted Content ZIP
+                        </Button>
+                        <small className="edition-hint" role="status">iOS: installed-app scanning and mobile conversion unavailable.</small>
+                      </>
+                    ) : source === 'android' ? (
                       <>
                         <Button className="edition-action edition-convert" disabled={disabled || startingConversion || peStatus !== 'ready'} onClick={convertDetectedPackage}>
                           <EditionIcon name={peStatus === 'ready' ? 'unlock' : 'lock'} />{startingConversion || convertingPe ? `${t('正在转换…')}${convertingPe && nativeState.progress >= 0 ? ` ${nativeState.progress}%` : ''}` : t('转换资源')}

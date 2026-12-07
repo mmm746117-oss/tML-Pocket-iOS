@@ -331,6 +331,31 @@ enum ZipExtractor {
         }
     }
 
+    /// Minimal format preflight, not a completeness or gameplay certification.
+    /// Read only the fixed XNB header; never load a resource or executable.
+    static func hasDesktopImageContent(at content: URL) -> Bool {
+        let images = content.appendingPathComponent("Images", isDirectory: true)
+        guard let entries = FileManager.default.enumerator(
+            at: images, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return false }
+        for case let file as URL in entries {
+            guard file.pathExtension.lowercased() == "xnb",
+                  let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true,
+                  let size = values.fileSize, size > 10,
+                  let handle = try? FileHandle(forReadingFrom: file) else { continue }
+            let header = try? handle.read(upToCount: 10)
+            try? handle.close()
+            guard let h = header, h.count == 10,
+                  h[0] == 88, h[1] == 78, h[2] == 66,
+                  h[4] == 4 || h[4] == 5,
+                  UInt64(readUInt32(h, 6)) == UInt64(size) else { continue }
+            return true
+        }
+        return false
+    }
+
     private static func planEntries(_ raw: [RawCdEntry], mode: ExtractMode) throws -> [PlannedEntry] {
         switch mode {
         case .raw:

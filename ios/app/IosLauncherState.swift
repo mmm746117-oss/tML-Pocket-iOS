@@ -215,16 +215,7 @@ final class IosLauncherState {
     }
 
     private func hasImagesContent(at candidate: URL) -> Bool {
-        let fm = FileManager.default
-        let images = candidate.appendingPathComponent("Images", isDirectory: true)
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: images.path, isDirectory: &isDir), isDir.boolValue else {
-            return false
-        }
-        if let sub = try? fm.contentsOfDirectory(atPath: images.path), !sub.isEmpty {
-            return true
-        }
-        return false
+        return ZipExtractor.hasDesktopImageContent(at: candidate)
     }
 
     func findTerrariaContent() -> URL? {
@@ -253,8 +244,7 @@ final class IosLauncherState {
                 if url.lastPathComponent.lowercased() == "images" {
                     let vals = try? url.resourceValues(forKeys: [.isDirectoryKey])
                     if vals?.isDirectory == true,
-                       let sub = try? fm.contentsOfDirectory(atPath: url.path),
-                       !sub.isEmpty {
+                       hasImagesContent(at: url.deletingLastPathComponent()) {
                         return url.deletingLastPathComponent()
                     }
                 }
@@ -695,9 +685,12 @@ final class IosLauncherState {
             let url = urls[0]
             try extractArchive(url, to: tmlDir, mode: .tmodloader, label: "tModLoader", progress: progress)
             try? "Local ZIP".write(to: tmlDir.appendingPathComponent(".version"), atomically: true, encoding: .utf8)
-        case "terraria-steam", "terraria-gog", "terraria":
+        case "terraria-steam", "terraria-gog", "terraria", "terraria-mobile-content":
             let url = urls[0]
-            let sourceTag = (kind == "terraria-steam") ? "steam" : "gog"
+            if kind == "terraria-mobile-content" && url.pathExtension.lowercased() != "zip" {
+                throw NSError(domain: "tMLPocket", code: 4, userInfo: [NSLocalizedDescriptionKey: "Select a ZIP of already converted, legally obtained desktop-compatible Content. Raw mobile packages are not supported."])
+            }
+            let sourceTag = kind == "terraria-mobile-content" ? "android" : (kind == "terraria-steam" ? "steam" : "gog")
             let label = (kind == "terraria-gog") ? "Terraria (GOG)" : "Terraria Content"
             try extractArchive(url, to: terrariaDir, mode: .terrariaContent, label: label, progress: progress)
             updatePreferences(["terrariaSource": sourceTag])
@@ -778,6 +771,14 @@ final class IosLauncherState {
             ) { done, total in
                 let pct = total > 0 ? (done * 100) / total : 0
                 progress("Extracting \(label): \(done) / \(total)", pct)
+            }
+        }
+
+        if cancelFlag { throw ZipExtractor.ZipError.cancelled }
+        if case .terrariaContent = mode {
+            let content = staging.appendingPathComponent("Content", isDirectory: true)
+            guard ZipExtractor.hasDesktopImageContent(at: content) else {
+                throw ZipExtractor.ZipError.invalidArchive("No valid desktop XNB image header found. Raw mobile resources must first be converted; existing content was not replaced.")
             }
         }
 

@@ -15,6 +15,12 @@ IPA_PATH="${BUILD_ROOT}/tMLPocket-ios-unsigned.ipa"
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 
+echo "=== Host content-import regression tests ==="
+TEST_DIR="$(mktemp -d)"
+trap 'rm -rf "${TEST_DIR}"' EXIT
+xcrun --sdk macosx swiftc -o "${TEST_DIR}/content-tests" ios/app/ZipExtractor.swift ios/tests/ContentPreflightTests.swift
+"${TEST_DIR}/content-tests"
+
 echo "=== [1/6] Fetching .NET iOS ARM64 CoreCLR runtime ==="
 bash ios/scripts/fetch-ios-runtime.sh "${RUNTIME_STAGE}"
 

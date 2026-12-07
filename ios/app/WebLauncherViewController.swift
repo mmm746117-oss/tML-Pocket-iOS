@@ -566,6 +566,9 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         case "controls.packs.list":
             replyOk(id, data: ["packs": [[String: Any]]()])
 
+        case "terraria.mobile.inspect":
+            replyOk(id, data: ["status": "unsupported", "packages": [[String: Any]](), "targetTml": NSNull(), "reason": "iOS sandbox prevents inspection of other installed apps. Mobile conversion is not implemented."])
+
         case "terraria.mobile.convert":
             replyErr(
                 id,
