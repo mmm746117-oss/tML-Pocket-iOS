@@ -3,24 +3,24 @@ name: Build iOS PoC IPA
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: Apple build host
+        type: choice
+        default: macos-15-intel
+        options: [macos-15-intel, macos-15, macos-26-intel, macos-26]
+      publish:
+        description: Update the shared ios-latest prerelease after qualification
+        type: boolean
+        default: false
       fetch_tml_references:
         description: "Download official tModLoader release for compile-only Patches/Gameplay references"
         required: false
         default: true
         type: boolean
-  push:
-    paths:
-      - "ios/**"
-      - "managed/MobileLauncher.Ios/**"
-      - "managed/MobileLauncher.Host/**"
-      - "managed/MobileLauncher.Bootstrap/**"
-      - "managed/MobileLauncher.Gameplay/**"
-      - "ui/launcher/**"
-      - ".github/workflows/ios-build.yml"
 
 jobs:
   build-ios-ipa:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
     permissions:
       contents: write
@@ -151,6 +151,7 @@ jobs:
           retention-days: 14
 
       - name: Publish ios-latest GitHub Pre-Release
+        if: ${{ inputs.publish && github.ref == 'refs/heads/main' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash

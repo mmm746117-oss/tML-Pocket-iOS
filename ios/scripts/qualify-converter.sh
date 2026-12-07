@@ -15,8 +15,13 @@ cmake -S ios/qualification -B "${BUILD}/device" \
 cmake --build "${BUILD}/device" --target terraria_converter --parallel "${JOBS}"
 LIB="${BUILD}/device/converter/libterraria_converter.dylib"
 test -f "${LIB}"
-xcrun lipo -verify_arch arm64 "${LIB}"
+xcrun lipo "${LIB}" -verify_arch arm64
 xcrun vtool -show-build "${LIB}" | tee "${BUILD}/device-build-info.txt"
 grep -Eq 'platform[[:space:]]+IOS([[:space:]]|$)' "${BUILD}/device-build-info.txt"
 xcrun nm -gU "${LIB}" | grep '_tml_converter_synthetic_smoke$'
+xcrun otool -L "${LIB}" | tee "${BUILD}/device-dependencies.txt"
+if tail -n +3 "${BUILD}/device-dependencies.txt" | grep -Ev '^[[:space:]]+(/usr/lib/|/System/Library/Frameworks/)'; then
+    echo "Unexpected non-system dependency" >&2
+    exit 1
+fi
 echo "PASS: linked arm64 iOS converter qualification library (not device-executed)"
