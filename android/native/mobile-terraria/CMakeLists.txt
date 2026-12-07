@@ -61,6 +61,7 @@ if(ANDROID)
 elseif(APPLE AND TML_APPLE_CONVERTER_QUALIFICATION)
     target_sources(terraria_converter PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/../../../ios/qualification/ConverterSmoke.cpp")
+    target_include_directories(terraria_converter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 else()
     message(FATAL_ERROR "Unsupported mobile converter target")
 endif()
