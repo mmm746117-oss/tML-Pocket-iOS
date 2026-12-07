@@ -31,7 +31,11 @@ final class IosLauncherState {
     private var releaseCache: [String: CachedRelease] = [:]
     private var activeDownloadTask: URLSessionDownloadTask?
     private var downloadProgressObservation: NSKeyValueObservation?
-    private var cancelFlag = false
+    private var cancellationRequested = false
+    private var cancelFlag: Bool {
+        get { stateQueue.sync { cancellationRequested } }
+        set { stateQueue.sync { cancellationRequested = newValue } }
+    }
 
     // Live operation state mirrored into NativeSnapshot.
     var busy = false
@@ -62,7 +66,7 @@ final class IosLauncherState {
 
         // Clean up any abandoned import/backup staging folders from an interrupted run.
         if let stale = try? fm.contentsOfDirectory(at: gamesDir, includingPropertiesForKeys: nil) {
-            for item in stale where item.lastPathComponent.hasPrefix(".import-") || item.lastPathComponent.hasPrefix(".backup-") {
+            for item in stale where item.lastPathComponent.hasPrefix(".import-") {
                 try? fm.removeItem(at: item)
             }
         }
@@ -211,11 +215,11 @@ final class IosLauncherState {
                 return text
             }
         }
-        return "v2024+ (Local)"
+        return "Local release (version unknown)"
     }
 
     private func hasImagesContent(at candidate: URL) -> Bool {
-        return ZipExtractor.hasDesktopImageContent(at: candidate)
+        return ContentInventory.anchors.allSatisfy { ContentInventory.hasHeader($0, under: candidate) }
     }
 
     func findTerrariaContent() -> URL? {
@@ -284,14 +288,15 @@ final class IosLauncherState {
         var result: [[String: Any]] = []
         for url in items where url.pathExtension.lowercased() == "tmod" {
             let id = url.deletingPathExtension().lastPathComponent
+            let metadata = try? TmodHeader(url)
             let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             let size = vals?.fileSize ?? 0
             let modified = Int64((vals?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000.0)
             result.append([
                 "id": id,
-                "title": id,
-                "version": "",
-                "loaderVersion": "",
+                "title": metadata?.name ?? id,
+                "version": metadata?.version ?? "unknown",
+                "loaderVersion": metadata?.loaderVersion ?? "unknown",
                 "author": "",
                 "description": "",
                 "deps": [String](),
@@ -475,7 +480,7 @@ final class IosLauncherState {
         if hasContent {
             installedTerraria.append([
                 "source": savedSource,
-                "version": "Content Ready",
+                "version": "Resource inventory detected",
                 "active": true,
                 "hasPeTextures": false
             ])
@@ -490,7 +495,7 @@ final class IosLauncherState {
 
         let errorVal: Any = jsonNullable(lastError)
         let stageVal: Any = jsonNullable(launchStage)
-        let terrariaVal: Any = jsonNullable(hasContent ? "Content Ready" : nil)
+        let terrariaVal: Any = jsonNullable(hasContent ? "Resource inventory detected" : nil)
         let terrariaSourceVal: Any = jsonNullable(hasContent ? savedSource : nil)
         let tmlVal: Any = jsonNullable(tmlVer)
 
@@ -574,10 +579,10 @@ final class IosLauncherState {
     }
 
     func resolveFileURL(rootId: String, relativePath: String) -> URL? {
-        let base = resolveRootURL(rootId).standardizedFileURL
+        let base = resolveRootURL(rootId).standardizedFileURL.resolvingSymlinksInPath()
         let clean = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if clean.contains("..") { return nil }
-        let target = clean.isEmpty ? base : base.appendingPathComponent(clean).standardizedFileURL
+        let target = clean.isEmpty ? base : base.appendingPathComponent(clean).standardizedFileURL.resolvingSymlinksInPath()
         if target.path == base.path || target.path.hasPrefix(base.path + "/") {
             return target
         }
@@ -597,7 +602,7 @@ final class IosLauncherState {
             return ["entries": [[String: Any]](), "total": 0, "hasMore": false]
         }
 
-        let base = resolveRootURL(rootId).standardizedFileURL.path
+        let base = resolveRootURL(rootId).standardizedFileURL.resolvingSymlinksInPath().path
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         var entries: [[String: Any]] = []
@@ -687,7 +692,8 @@ final class IosLauncherState {
             try? "Local ZIP".write(to: tmlDir.appendingPathComponent(".version"), atomically: true, encoding: .utf8)
         case "terraria-steam", "terraria-gog", "terraria", "terraria-mobile-content":
             let url = urls[0]
-            if kind == "terraria-mobile-content" && url.pathExtension.lowercased() != "zip" {
+            if kind == "terraria-mobile-content", url.pathExtension.lowercased() != "zip",
+               (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
                 throw NSError(domain: "tMLPocket", code: 4, userInfo: [NSLocalizedDescriptionKey: "Select a ZIP of already converted, legally obtained desktop-compatible Content. Raw mobile packages are not supported."])
             }
             let sourceTag = kind == "terraria-mobile-content" ? "android" : (kind == "terraria-steam" ? "steam" : "gog")
@@ -701,8 +707,7 @@ final class IosLauncherState {
             for url in urls where url.pathExtension.lowercased() == "zip" {
                 try withReadableFile(url) { readableURL in
                     let dest = packsDir.appendingPathComponent(readableURL.lastPathComponent)
-                    if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-                    try fm.copyItem(at: readableURL, to: dest)
+                    try self.publishFile(readableURL, to: dest)
                 }
                 importedCount += 1
             }
@@ -716,9 +721,9 @@ final class IosLauncherState {
                 let ext = url.pathExtension.lowercased()
                 guard ext == "tmod" || ext == "json" else { continue }
                 try withReadableFile(url) { readableURL in
+                    if ext == "tmod" { _ = try TmodHeader(readableURL) }
                     let dest = modsDir.appendingPathComponent(readableURL.lastPathComponent)
-                    if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-                    try fm.copyItem(at: readableURL, to: dest)
+                    try self.publishFile(readableURL, to: dest)
                 }
                 importedCount += 1
             }
@@ -731,8 +736,7 @@ final class IosLauncherState {
             for url in urls where url.pathExtension.lowercased() == "json" {
                 try withReadableFile(url) { readableURL in
                     let dest = modPacksDir.appendingPathComponent(readableURL.lastPathComponent)
-                    if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-                    try fm.copyItem(at: readableURL, to: dest)
+                    try self.publishFile(readableURL, to: dest)
                 }
                 importedCount += 1
             }
@@ -743,6 +747,16 @@ final class IosLauncherState {
             throw NSError(domain: "tMLPocket", code: 3, userInfo: [NSLocalizedDescriptionKey: "Unsupported import kind on iOS: \(kind)"])
         }
         notifySnapshotChanged()
+    }
+
+    private func publishFile(_ source: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".import-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: staging) }
+        try fm.copyItem(at: source, to: staging)
+        guard rename(staging.path, destination.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     private func extractArchive(
@@ -763,6 +777,12 @@ final class IosLauncherState {
 
         progress("Reading \(label)...", 0)
         try withReadableFile(archiveURL) { readableURL in
+            if case .terrariaContent = mode,
+               try readableURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+                try ContentInventory.stageFolder(readableURL, at: staging.appendingPathComponent("Content"),
+                                                 cancelled: { self.cancelFlag }, progress: progress)
+                return
+            }
             try ZipExtractor.extract(
                 zipURL: readableURL,
                 to: staging,
@@ -777,27 +797,27 @@ final class IosLauncherState {
         if cancelFlag { throw ZipExtractor.ZipError.cancelled }
         if case .terrariaContent = mode {
             let content = staging.appendingPathComponent("Content", isDirectory: true)
-            guard ZipExtractor.hasDesktopImageContent(at: content) else {
-                throw ZipExtractor.ZipError.invalidArchive("No valid desktop XNB image header found. Raw mobile resources must first be converted; existing content was not replaced.")
+            progress("Checking resource inventory...", -1)
+            try ContentInventory.validate(at: content, paths: ContentInventory.bundledPaths(), cancelled: { self.cancelFlag })
+        } else if case .tmodloader = mode {
+            for name in ["tModLoader.dll", "tModLoader.deps.json", "tModLoader.runtimeconfig.json"] {
+                let url = staging.appendingPathComponent(name)
+                guard let attrs = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                      attrs.isRegularFile == true, (attrs.fileSize ?? 0) > 0 else {
+                    throw ZipExtractor.ZipError.invalidArchive("Missing tModLoader release file: " + name)
+                }
             }
         }
 
-        let backup = gamesDir.appendingPathComponent(".backup-\(UUID().uuidString)", isDirectory: true)
-        var movedExisting = false
+        if cancelFlag { throw ZipExtractor.ZipError.cancelled }
         if fm.fileExists(atPath: dest.path) {
-            try fm.moveItem(at: dest, to: backup)
-            movedExisting = true
-        }
-        do {
+            // Both directories are on the same volume. After the swap staging contains
+            // the old installation, which can be safely cleaned up even after restart.
+            guard renameatx_np(AT_FDCWD, staging.path, AT_FDCWD, dest.path, UInt32(RENAME_SWAP)) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } else {
             try fm.moveItem(at: staging, to: dest)
-            if movedExisting {
-                try? fm.removeItem(at: backup)
-            }
-        } catch {
-            if movedExisting && !fm.fileExists(atPath: dest.path) {
-                try? fm.moveItem(at: backup, to: dest)
-            }
-            throw error
         }
     }
 
@@ -941,7 +961,7 @@ final class IosLauncherState {
         downloadProgressObservation = nil
         activeDownloadTask?.cancel()
         activeDownloadTask = nil
-        finishOperation(error: nil)
+        // The active import/download releases the busy state after unwinding.
     }
 
     private func finishOperation(error: String?) {

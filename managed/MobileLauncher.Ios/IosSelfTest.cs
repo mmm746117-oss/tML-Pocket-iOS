@@ -14,6 +14,8 @@ public static class IosSelfTest
     public static int Run()
     {
         int failures = 0;
+        var results = new List<object>();
+        void Record(string name, string status) => results.Add(new { name, status });
         Console.WriteLine("=== tML Pocket iOS Vertical-Slice Self-Test ===");
 
         // 1. Runtime & JIT
@@ -35,11 +37,13 @@ public static class IosSelfTest
             int h = (int)(packed & uint.MaxValue);
             int thermal = BridgeGetThermalPressure();
             int pssKiB = BridgeRecentProcessPssKiB();
+            Record("Native bridge", "PASS");
             Console.WriteLine($"[PASS] Native bridge: display={w}x{h}, thermal={thermal}, footprint={pssKiB / 1024} MiB");
         }
         catch (Exception ex)
         {
             failures++;
+            Record("Native bridge", "FAIL");
             Console.Error.WriteLine($"[FAIL] Native bridge: {ex}");
         }
 
@@ -47,30 +51,35 @@ public static class IosSelfTest
         try
         {
             VerifyManagedHookSlot();
+            Record("Prepared managed hooks", "PASS");
             Console.WriteLine("[PASS] ManagedHookSlot (No-JIT): baseline=21 -> hooked=121 -> chained=131 -> removed=121 -> cleared=21");
         }
         catch (Exception ex)
         {
             failures++;
+            Record("Prepared managed hooks", "FAIL");
             Console.Error.WriteLine($"[FAIL] ManagedHookSlot (No-JIT): {ex}");
         }
 
         // 4. MonoMod ARM64 Detouring via IosSystem (native MonoMod mode only)
         if (IosPlatformSetup.UseCecilPatcher())
         {
+            Record("Native MonoMod hook", "SKIPPED");
             Console.WriteLine(
-                $"[PASS] MonoMod IosSystem hook: skipped (Cecil pre-patcher active; DOTNET_InterpMode={Environment.GetEnvironmentVariable("DOTNET_InterpMode") ?? "0"})");
+                $"[SKIPPED] MonoMod IosSystem hook: (Cecil pre-patcher active; DOTNET_InterpMode={Environment.GetEnvironmentVariable("DOTNET_InterpMode") ?? "0"})");
         }
         else
         {
             try
             {
                 JitHookProbe.Verify();
+                Record("Native MonoMod hook", "PASS");
                 Console.WriteLine("[PASS] MonoMod IosSystem hook: baseline=21 -> hooked=121 -> restored=21");
             }
             catch (Exception ex)
             {
                 failures++;
+                Record("Native MonoMod hook", "FAIL");
                 Console.Error.WriteLine($"[FAIL] MonoMod IosSystem hook: {ex}");
             }
         }
@@ -90,6 +99,7 @@ public static class IosSelfTest
             sdlInitialized = true;
             string video = Marshal.PtrToStringUTF8(SdlGetCurrentVideoDriver()) ?? "<null>";
             string audio = Marshal.PtrToStringUTF8(SdlGetCurrentAudioDriver()) ?? "<null>";
+            Record("SDL initialization", "PASS");
             Console.WriteLine($"[PASS] SDL2-compat/SDL3 init: video={video}, audio={audio}");
         }
         catch (Exception ex)
@@ -131,6 +141,7 @@ public static class IosSelfTest
                     throw new InvalidOperationException($"FNA3D_CreateDevice returned null (Metal/SDL_GPU init failed; SDL_GetError={sdlErr})");
                 }
 
+                Record("Metal device creation", "PASS");
                 Console.WriteLine($"[PASS] FNA3D Metal device created: 0x{dev.ToInt64():X}");
                 Fna3dDestroyDevice(dev);
                 SdlDestroyWindow(win);
@@ -144,6 +155,7 @@ public static class IosSelfTest
         catch (Exception ex)
         {
             failures++;
+            Record("SDL / Metal", "FAIL");
             Console.Error.WriteLine($"[FAIL] FNA3D Metal probe: {ex}");
         }
         finally
@@ -159,17 +171,27 @@ public static class IosSelfTest
         try
         {
             uint faudioVer = FAudioLinkedVersion();
-            Console.WriteLine($"[PASS] FAudio loaded: version={faudioVer}");
+            uint hr = FAudioCreate(out IntPtr engine, 0, uint.MaxValue);
+            if (hr != 0 || engine == IntPtr.Zero)
+                throw new InvalidOperationException($"FAudioCreate failed (0x{hr:X8})");
+            FAudioRelease(engine);
+            Record("FAudio engine creation", "PASS");
+            Console.WriteLine($"[PASS] FAudio engine: version={faudioVer}");
         }
         catch (Exception ex)
         {
             failures++;
+            Record("FAudio engine creation", "FAIL");
             Console.Error.WriteLine($"[FAIL] FAudio probe: {ex}");
         }
 
         Console.WriteLine(failures == 0
             ? "=== SELF-TEST PASSED (0 failures) ==="
             : $"=== SELF-TEST FINISHED ({failures} failure(s)) ===");
+        string cache = Environment.GetEnvironmentVariable("TML_ANDROID_CACHE")
+            ?? throw new InvalidOperationException("Missing diagnostics cache");
+        File.WriteAllText(Path.Combine(cache, "qualification-managed.json"),
+            System.Text.Json.JsonSerializer.Serialize(new { runtime = RuntimeInformation.FrameworkDescription, results }));
         return failures == 0 ? 0 : 1;
     }
 
@@ -251,7 +273,7 @@ public static class IosSelfTest
                 throw new InvalidOperationException($"ManagedHookSlot cleared={cleared}, expected 21");
             }
 
-            // Confirm unprepared AddForMethod rejects cleanly and SkipModify is a safe no-op.
+            // Confirm unprepared AddForMethod rejects cleanly and unsupported IL modification is reported to the caller.
             var method = typeof(IosSelfTest).GetMethod(
                 nameof(TargetMethod),
                 System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
@@ -269,7 +291,12 @@ public static class IosSelfTest
                 throw new InvalidOperationException("ManagedHookSlot.AddForMethod did not reject unprepared target");
             }
 
-            ManagedHookSlot.SkipModify(method, null);
+            try
+            {
+                ManagedHookSlot.SkipModify(method, null);
+                throw new InvalidOperationException("Unsupported IL modification reported success");
+            }
+            catch (PlatformNotSupportedException) { }
         }
         finally
         {
@@ -369,6 +396,11 @@ public static class IosSelfTest
 
     [DllImport("FNA3D", EntryPoint = "FNA3D_DestroyDevice", CallingConvention = CallingConvention.Cdecl)]
     private static extern void Fna3dDestroyDevice(IntPtr device);
+
+    [DllImport("FAudio", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint FAudioCreate(out IntPtr engine, uint flags, uint processor);
+    [DllImport("FAudio", EntryPoint = "FAudio_Release", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint FAudioRelease(IntPtr engine);
 
     [DllImport("FAudio", EntryPoint = "FAudioLinkedVersion", CallingConvention = CallingConvention.Cdecl)]
     private static extern uint FAudioLinkedVersion();

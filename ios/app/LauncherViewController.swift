@@ -179,7 +179,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         ]))
 
         // 2. Self-Test Card
-        configureButton(selfTestButton, title: "Run Runtime & Metal Self-Test", color: .systemBlue)
+        configureButton(selfTestButton, title: "Run Complete System Test", color: .systemBlue)
         selfTestButton.addTarget(self, action: #selector(runSelfTest), for: .touchUpInside)
 
         let selfTestHint = UILabel()
@@ -322,8 +322,8 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         let tmlDll = findTmlAssembly()
         let contentDir = findTerrariaContent()
         let modCount = countInstalledMods()
-        let tmlState = tmlDll.map { "READY (\($0.lastPathComponent))" } ?? "MISSING (games/tmodloader/tModLoader.dll)"
-        let contentState = contentDir != nil ? "READY (Content/Images found)" : "MISSING (games/terraria/Content/Images)"
+        let tmlState = tmlDll.map { "Installed (\($0.lastPathComponent))" } ?? "MISSING (games/tmodloader/tModLoader.dll)"
+        let contentState = contentDir != nil ? "Baseline resources detected" : "MISSING (games/terraria/Content/Images)"
         filesStatusLabel.text = "tModLoader: \(tmlState)\nTerraria Content: \(contentState)\nMods: \(modCount) .tmod file(s) in userdata/Mods"
 
         launchButton.isEnabled = !busy && tmlDll != nil && contentDir != nil
@@ -426,22 +426,17 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         launchButton.isEnabled = false
 
         let interpMode = applyRuntimeToggles()
-        let bundlePath = Bundle.main.bundlePath
-        let docsPath = docsDir.path
-        let cachePath = cacheDir.path
-
-        appendLog("[Launcher] Starting Runtime & Metal Self-Test on main thread...")
-        // Use a RunLoop timer (not DispatchQueue.main.asyncAfter) so the serial main GCD queue
-        // is never held while CoreCLR / SDL3 runs its blocking main-thread loop.
+        appendLog("[Launcher] Running complete system test...")
         Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { [weak self] _ in
             guard let self = self else { return }
-            let rc = tml_ios_run_selftest(bundlePath, docsPath, cachePath, interpMode)
-            if rc == 0 {
-                self.appendLog("[Launcher] Self-Test exited 0 (SUCCESS).")
-            } else {
-                let err = String(cString: tml_ios_last_error())
-                self.appendLog("[Launcher] Self-Test exited \(rc). \(err)")
-            }
+            do {
+                let (url, summary) = try SystemQualification.run(state: self.sharedState, mode: interpMode)
+                self.appendLog(summary)
+                let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                share.popoverPresentationController?.sourceView = self.selfTestButton
+                share.popoverPresentationController?.sourceRect = self.selfTestButton.bounds
+                self.present(share, animated: true)
+            } catch { self.appendLog("System test report failed: " + error.localizedDescription) }
             self.busy = false
             self.selfTestButton.isEnabled = true
             self.refreshDiagnostics()
@@ -454,6 +449,22 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         selfTestButton.isEnabled = false
         launchButton.isEnabled = false
 
+        updateStartupOverlay(title: "Checking resources", detail: ContentInventory.profile, progress: -1)
+        ContentInventory.beforeLaunch(contentDir) { [weak self] error in
+            guard let self = self else { return }
+            if let error = error {
+                self.hideStartupOverlay()
+                self.appendLog(error.localizedDescription)
+                self.busy = false
+                self.selfTestButton.isEnabled = true
+                self.refreshDiagnostics()
+                return
+            }
+            self.launchValidatedGame(tmlDll, contentDir)
+        }
+    }
+
+    private func launchValidatedGame(_ tmlDll: URL, _ contentDir: URL) {
         let interpMode = applyRuntimeToggles()
         let bundlePath = Bundle.main.bundlePath
         let docsPath = docsDir.path
@@ -489,7 +500,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     @objc private func importContentTapped() {
-        presentDocumentPicker(for: .terrariaContent, types: [UTType.data], multiSelect: false)
+        presentDocumentPicker(for: .terrariaContent, types: [UTType.data, UTType.folder], multiSelect: false)
     }
 
     @objc private func importModsTapped() {
@@ -498,7 +509,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
 
     private func presentDocumentPicker(for kind: ImportKind, types: [UTType], multiSelect: Bool) {
         activeImport = kind
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: !types.contains(.folder))
         picker.delegate = self
         picker.allowsMultipleSelection = multiSelect
         present(picker, animated: true)

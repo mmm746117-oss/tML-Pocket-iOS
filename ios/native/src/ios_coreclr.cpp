@@ -162,7 +162,8 @@ void preload_framework_dylibs(const std::string& frameworks_dir) {
             handle = dlopen(rpath.c_str(), RTLD_NOW | RTLD_GLOBAL);
         }
         if (!handle) {
-            std::string msg = std::string("[iOS CoreCLR] Optional preload note for ") + name + ": " + (dlerror() ? dlerror() : "not found");
+            const char* error = dlerror();
+            std::string msg = std::string("[iOS CoreCLR] Optional preload note for ") + name + ": " + (error ? error : "not found");
             tml_pocket_managed_log(4, msg.c_str());
         }
     }
@@ -225,7 +226,8 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
         g_coreclr_lib = dlopen("@rpath/libcoreclr.dylib", RTLD_NOW | RTLD_GLOBAL);
     }
     if (!g_coreclr_lib) {
-        set_error(std::string("dlopen(libcoreclr.dylib) failed: ") + (dlerror() ? dlerror() : "unknown"));
+        const char* error = dlerror();
+        set_error(std::string("dlopen(libcoreclr.dylib) failed: ") + (error ? error : "unknown"));
         return false;
     }
 

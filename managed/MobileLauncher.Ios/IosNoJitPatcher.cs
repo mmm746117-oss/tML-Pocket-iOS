@@ -19,7 +19,7 @@ public sealed record NoJitPatchResult(
 /// </summary>
 public static class IosNoJitPatcher
 {
-    private const string PatcherVersion = "tml-ios-nojit-v5";
+    private const string PatcherVersion = "tml-ios-nojit-v6";
     private const string DetourError =
         "Runtime detours are unavailable on iOS in No-JIT (interpreter) mode. Enable JIT (StikDebug/TrollStore) to use this mod.";
 
@@ -301,17 +301,6 @@ public static class IosNoJitPatcher
         }
 
         // 2. Wire offline & iOS static bridge equivalents (zero MonoMod detours).
-        // Skip InstallVerifier..cctor so OperatingSystem.IsIOS() does not trigger UnknownVerificationOS FatalExit.
-        count += RewriteNoOp(mod, "Terraria.ModLoader.Engine.InstallVerifier", ".cctor");
-        if (TryGetMethod(mod, "Terraria.ModLoader.Engine.InstallVerifier", "Startup") is { HasBody: true } installStartup)
-        {
-            Rewrite(
-                installStartup,
-                Instruction.Create(OpCodes.Call, ImportBridgeMethod(mod, nameof(IosNoJitBridge.InstallVerifierStartup))),
-                Instruction.Create(OpCodes.Ret));
-            count++;
-        }
-
         if (TryGetMethod(mod, "Terraria.Social.SocialAPI", "Initialize") is { HasBody: true } socialInit)
         {
             if (ForceSocialModeNone(mod, socialInit))

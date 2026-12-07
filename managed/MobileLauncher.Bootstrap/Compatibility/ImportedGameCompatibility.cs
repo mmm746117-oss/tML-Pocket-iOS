@@ -32,29 +32,20 @@ public sealed class ImportedGameCompatibility : IDisposable
                 throw new InvalidOperationException("The imported Terraria Content directory is incomplete.");
             }
 
-            // On iOS, InstallVerifier..cctor() rejects OperatingSystem.IsIOS() with UnknownVerificationOS.
-            // Detour its static constructor before touching InstallVerifier.Startup or its static fields.
-            if (IsIosRuntime())
+            // Keep the release installation verifier intact on iOS.
+            if (!IsIosRuntime())
             {
-                var verifierCctor = game.GetType("Terraria.ModLoader.Engine.InstallVerifier", throwOnError: false)?.TypeInitializer;
-                if (verifierCctor is not null)
+                Patch("Terraria.ModLoader.Engine.InstallVerifier", "Startup", (_, _) =>
                 {
-                    _hooks.Add(new Hook(verifierCctor, (Action<Action>)(_ => { })));
-                }
+                    var verifier = game.GetType("Terraria.ModLoader.Engine.InstallVerifier", true)!;
+                    var distribution = verifier.GetField("DistributionPlatform", Flags)!;
+                    distribution.SetValue(null, Enum.Parse(distribution.FieldType, "GoG"));
+                    verifier.GetField("vanillaExePath", Flags)!.SetValue(null,
+                        Path.Combine(Directory.GetParent(content)!.FullName, "Terraria.exe"));
+                    Console.WriteLine($"[ImportedGame] Using validated Terraria resources: {content}");
+                    return null;
+                }, required: true);
             }
-
-            // Resource-only installs have no desktop Steam client. tML's normal Content
-            // manager still loads its own overrides and the imported vanilla resources.
-            Patch("Terraria.ModLoader.Engine.InstallVerifier", "Startup", (_, _) =>
-            {
-                var verifier = game.GetType("Terraria.ModLoader.Engine.InstallVerifier", true)!;
-                var distribution = verifier.GetField("DistributionPlatform", Flags)!;
-                distribution.SetValue(null, Enum.Parse(distribution.FieldType, "GoG"));
-                verifier.GetField("vanillaExePath", Flags)!.SetValue(null,
-                    Path.Combine(Directory.GetParent(content)!.FullName, "Terraria.exe"));
-                Console.WriteLine($"[ImportedGame] Using validated Terraria resources: {content}");
-                return null;
-            }, required: true);
 
             Patch("Terraria.Main", "InitTMLContentManager", (args, _) =>
             {

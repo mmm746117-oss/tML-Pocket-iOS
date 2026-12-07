@@ -1,6 +1,7 @@
 import Compression
 import Darwin
 import Foundation
+import zlib
 
 /// High-speed streaming ZIP & GOG `.sh` (SFX/makeself) extractor using POSIX pread/write
 /// and Apple's streaming Compression framework (~512 KB RAM total across parallel workers).
@@ -31,6 +32,7 @@ enum ZipExtractor {
 
     private struct PlannedEntry {
         let relativePath: String
+        let checksum: UInt32
         let method: UInt16
         let compSize: UInt64
         let uncompSize: UInt64
@@ -40,6 +42,7 @@ enum ZipExtractor {
 
     private struct RawCdEntry {
         let cleanName: String
+        let checksum: UInt32
         let method: UInt16
         let compSize: UInt64
         let uncompSize: UInt64
@@ -90,10 +93,10 @@ enum ZipExtractor {
            eocdFileOffset >= 20 {
             let locData = try readData(fd: fd, offset: eocdFileOffset - 20, length: 20)
             if readUInt32(locData, 0) == 0x07064b50 {
-                let zip64EocdRel = Int64(readUInt64(locData, 8))
+                guard let zip64EocdRel = Int64(exactly: readUInt64(locData, 8)) else { throw ZipError.invalidArchive("Invalid ZIP64 record offset") }
                 // Try direct offset first, then probe relative to locator if SFX shifted.
                 var zip64EocdFileOffset = zip64EocdRel
-                if zip64EocdFileOffset < 0 || zip64EocdFileOffset + 56 > fileSize ||
+                if zip64EocdFileOffset < 0 || zip64EocdFileOffset > fileSize - 56 ||
                     (try? readUInt32(readData(fd: fd, offset: zip64EocdFileOffset, length: 4), 0)) != 0x06064b50 {
                     // Fallback: ZIP64 EOCD is usually 56 bytes right before the locator.
                     let candidate = eocdFileOffset - 20 - 56
@@ -102,12 +105,13 @@ enum ZipExtractor {
                         zip64EocdFileOffset = candidate
                     }
                 }
-                if zip64EocdFileOffset >= 0 && zip64EocdFileOffset + 56 <= fileSize {
+                if zip64EocdFileOffset >= 0 && zip64EocdFileOffset <= fileSize - 56 {
                     let z64 = try readData(fd: fd, offset: zip64EocdFileOffset, length: 56)
                     if readUInt32(z64, 0) == 0x06064b50 {
                         totalEntries = readUInt64(z64, 32)
                         cdSize = readUInt64(z64, 40)
                         cdOffset = readUInt64(z64, 48)
+                        guard cdSize <= UInt64(fileSize), cdOffset <= UInt64(fileSize) else { throw ZipError.invalidArchive("Invalid ZIP64 directory size or offset") }
                         actualCdOffset = zip64EocdFileOffset - Int64(cdSize)
                         zip64Used = true
                     } else {
@@ -125,11 +129,11 @@ enum ZipExtractor {
 
         // Compute SFX base offset (handles GOG makeself/MojoSetup .sh installers cleanly).
         var baseOffset: Int64 = 0
-        if actualCdOffset >= 0 && actualCdOffset + 4 <= fileSize,
+        if actualCdOffset >= 0 && actualCdOffset <= fileSize - 4,
            let sigData = try? readData(fd: fd, offset: actualCdOffset, length: 4),
            readUInt32(sigData, 0) == 0x02014b50 {
             baseOffset = actualCdOffset - Int64(cdOffset)
-        } else if Int64(cdOffset) >= 0 && Int64(cdOffset) + 4 <= fileSize,
+        } else if Int64(cdOffset) >= 0 && Int64(cdOffset) <= fileSize - 4,
                   let sigData = try? readData(fd: fd, offset: Int64(cdOffset), length: 4),
                   readUInt32(sigData, 0) == 0x02014b50 {
             actualCdOffset = Int64(cdOffset)
@@ -138,8 +142,8 @@ enum ZipExtractor {
             throw ZipError.invalidArchive("Central directory signature mismatch (zip64=\(zip64Used))")
         }
 
-        guard baseOffset >= 0, cdSize > 0, cdSize <= 512 * 1024 * 1024,
-              actualCdOffset + Int64(cdSize) <= fileSize else {
+        guard baseOffset >= 0, cdSize > 0, cdSize <= 32 * 1024 * 1024, totalEntries <= 100_000,
+              actualCdOffset <= fileSize - Int64(cdSize) else {
             throw ZipError.invalidArchive("Invalid central directory bounds")
         }
 
@@ -149,11 +153,15 @@ enum ZipExtractor {
         rawEntries.reserveCapacity(Int(min(totalEntries, 65536)))
 
         var cursor = 0
+        var entryCount = 0
         while cursor < cdData.count {
+            entryCount += 1
+            guard entryCount <= totalEntries else { throw ZipError.invalidArchive("Directory entry count mismatch") }
             guard cursor + 46 <= cdData.count, readUInt32(cdData, cursor) == 0x02014b50 else {
                 throw ZipError.invalidArchive("Corrupt central directory entry at \(cursor)")
             }
 
+            let checksum = readUInt32(cdData, cursor + 16)
             let method = readUInt16(cdData, cursor + 10)
             var compSize = UInt64(readUInt32(cdData, cursor + 20))
             var uncompSize = UInt64(readUInt32(cdData, cursor + 24))
@@ -189,12 +197,12 @@ enum ZipExtractor {
 
             // Reject symlinks and unsafe paths.
             let unixMode = (externalAttr >> 16) & 0xF000
-            if unixMode == 0xA000 { continue }
+            guard unixMode != 0xA000 else { throw ZipError.invalidArchive("Symbolic link entry") }
 
             let clean = rawName.replacingOccurrences(of: "\\", with: "/")
-            if clean.isEmpty || clean.hasPrefix("/") { continue }
+            guard !clean.isEmpty, !clean.hasPrefix("/"), !clean.utf8.contains(0) else { throw ZipError.invalidArchive("Unsafe entry name") }
             let parts = clean.split(separator: "/", omittingEmptySubsequences: false)
-            if parts.contains("..") || parts.contains(".") { continue }
+            guard !parts.contains(".."), !parts.contains("."), !parts.dropLast().contains("") else { throw ZipError.invalidArchive("Unsafe entry path") }
 
             let isDir = clean.hasSuffix("/")
             let normalized = isDir ? String(clean.dropLast()) : clean
@@ -202,6 +210,7 @@ enum ZipExtractor {
 
             rawEntries.append(RawCdEntry(
                 cleanName: normalized,
+                checksum: checksum,
                 method: method,
                 compSize: compSize,
                 uncompSize: uncompSize,
@@ -210,15 +219,37 @@ enum ZipExtractor {
             ))
         }
 
+        guard entryCount == totalEntries else { throw ZipError.invalidArchive("Directory entry count mismatch") }
         // 3. Filter and remap paths according to ExtractMode before writing anything to disk.
         let planned = try planEntries(rawEntries, mode: mode)
         if planned.isEmpty {
             throw ZipError.invalidArchive("No matching files found in archive")
         }
 
+        var estimatedBytes: UInt64 = 0
+        var fileNames = Set<String>()
+        for entry in planned where !entry.isDirectory {
+            guard fileNames.insert(entry.relativePath.precomposedStringWithCanonicalMapping.lowercased()).inserted else {
+                throw ZipError.invalidArchive("Duplicate output path: \(entry.relativePath)")
+            }
+            guard entry.localHeaderOffset >= 0, entry.localHeaderOffset <= actualCdOffset - baseOffset - 30,
+                  entry.compSize <= UInt64(actualCdOffset - baseOffset - entry.localHeaderOffset - 30),
+                  entry.uncompSize <= 2 * 1024 * 1024 * 1024,
+                  entry.method != 0 || entry.compSize == entry.uncompSize else {
+                throw ZipError.invalidArchive("Invalid size or offset for \(entry.relativePath)")
+            }
+            estimatedBytes += entry.uncompSize
+            guard estimatedBytes <= 8 * 1024 * 1024 * 1024 else { throw ZipError.invalidArchive("Expanded archive exceeds 8 GiB") }
+        }
+        let parent = destinationDir.deletingLastPathComponent()
+        let attrs = try FileManager.default.attributesOfFileSystem(forPath: parent.path)
+        if let free = attrs[.systemFreeSize] as? NSNumber, free.uint64Value < estimatedBytes {
+            throw ZipError.ioError("Insufficient storage. Import requires at least \(estimatedBytes) free bytes.")
+        }
         // 4. Create destination and pre-create every unique parent directory once.
         let fm = FileManager.default
-        try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
+        // A new staging directory prevents following pre-existing links in parent components.
+        try fm.createDirectory(at: destinationDir, withIntermediateDirectories: false)
 
         let rootPath = destinationDir.standardizedFileURL.path
         var createdDirs = Set<String>([rootPath])
@@ -291,6 +322,7 @@ enum ZipExtractor {
                 let outPath = rootPath + "/" + entry.relativePath
                 do {
                     try extractSingleFile(
+                        dataLimit: actualCdOffset,
                         fd: fd,
                         baseOffset: baseOffset,
                         entry: entry,
@@ -362,6 +394,7 @@ enum ZipExtractor {
             return raw.map {
                 PlannedEntry(
                     relativePath: $0.cleanName,
+                    checksum: $0.checksum,
                     method: $0.method,
                     compSize: $0.compSize,
                     uncompSize: $0.uncompSize,
@@ -395,14 +428,19 @@ enum ZipExtractor {
                 }
             }
 
+            func isContentResource(_ path: String) -> Bool {
+                let ext = (path as NSString).pathExtension.lowercased()
+                return ["xnb", "xgs", "xwb", "xsb"].contains(ext)
+            }
             if let prefix = bestContentPrefix {
                 return raw.compactMap { entry -> PlannedEntry? in
                     if entry.isDirectory { return nil }
                     if entry.cleanName.hasPrefix(prefix) {
                         let tail = String(entry.cleanName.dropFirst(prefix.count))
-                        guard !tail.isEmpty else { return nil }
+                        guard isContentResource(tail) else { return nil }
                         return PlannedEntry(
                             relativePath: "Content/" + tail,
+                            checksum: entry.checksum,
                             method: entry.method,
                             compSize: entry.compSize,
                             uncompSize: entry.uncompSize,
@@ -425,9 +463,10 @@ enum ZipExtractor {
                     } else {
                         return nil
                     }
-                    guard !tail.isEmpty else { return nil }
+                    guard isContentResource(tail) else { return nil }
                     return PlannedEntry(
                         relativePath: "Content/" + tail,
+                        checksum: entry.checksum,
                         method: entry.method,
                         compSize: entry.compSize,
                         uncompSize: entry.uncompSize,
@@ -468,6 +507,7 @@ enum ZipExtractor {
                 guard !rel.isEmpty else { return nil }
                 return PlannedEntry(
                     relativePath: rel,
+                    checksum: entry.checksum,
                     method: entry.method,
                     compSize: entry.compSize,
                     uncompSize: entry.uncompSize,
@@ -479,6 +519,7 @@ enum ZipExtractor {
     }
 
     private static func extractSingleFile(
+        dataLimit: Int64,
         fd: Int32,
         baseOffset: Int64,
         entry: PlannedEntry,
@@ -504,13 +545,16 @@ enum ZipExtractor {
         let localExtraLen = Int(UInt16(headerBuf[28]) | (UInt16(headerBuf[29]) << 8))
         let dataStart = localOffset + 30 + Int64(localNameLen) + Int64(localExtraLen)
 
-        let outFd = Darwin.open(outPath, O_WRONLY | O_CREAT | O_TRUNC, mode_t(0o644))
+        guard dataStart <= dataLimit, entry.compSize <= UInt64(dataLimit - dataStart) else { throw ZipError.invalidArchive("Truncated entry data") }
+        let outFd = Darwin.open(outPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o644))
         if outFd < 0 {
             throw ZipError.ioError("Failed to create \(entry.relativePath) (errno \(errno))")
         }
         defer { Darwin.close(outFd) }
 
+        var checksum: uLong = 0
         if entry.uncompSize == 0 && entry.compSize == 0 {
+            guard entry.checksum == 0 else { throw ZipError.invalidArchive("Invalid empty entry checksum") }
             return
         }
 
@@ -521,10 +565,12 @@ enum ZipExtractor {
                 if cancelled?() == true { throw ZipError.cancelled }
                 let toRead = Int(min(UInt64(chunkSize), remaining))
                 try preadExact(fd: fd, offset: offset, buffer: srcBuf, length: toRead)
+                checksum = crc32(checksum, srcBuf, UInt32(toRead))
                 try writeAll(fd: outFd, buffer: srcBuf, length: toRead)
                 offset += Int64(toRead)
                 remaining -= UInt64(toRead)
             }
+            guard UInt32(checksum) == entry.checksum else { throw ZipError.invalidArchive("Stored entry checksum mismatch") }
             return
         }
 
@@ -557,9 +603,12 @@ enum ZipExtractor {
             }
 
             let flags: Int32 = (remainingComp == 0) ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+            let oldInputSize = streamPtr.pointee.src_size
             let status = compression_stream_process(streamPtr, flags)
             let produced = chunkSize - streamPtr.pointee.dst_size
+            guard UInt64(produced) <= entry.uncompSize - totalOut else { throw ZipError.decompressionFailed(entry.relativePath) }
             if produced > 0 {
+                checksum = crc32(checksum, dstBuf, UInt32(produced))
                 try writeAll(fd: outFd, buffer: dstBuf, length: produced)
                 totalOut += UInt64(produced)
                 streamPtr.pointee.dst_ptr = dstBuf
@@ -569,11 +618,14 @@ enum ZipExtractor {
             if status == COMPRESSION_STATUS_END {
                 break
             }
-            if status == COMPRESSION_STATUS_ERROR {
+            if status == COMPRESSION_STATUS_ERROR || (produced == 0 && oldInputSize == streamPtr.pointee.src_size) {
                 throw ZipError.decompressionFailed(entry.relativePath)
             }
         }
 
+        if UInt32(checksum) != entry.checksum || remainingComp != 0 || streamPtr.pointee.src_size != 0 {
+            throw ZipError.invalidArchive("Compressed entry length or checksum mismatch")
+        }
         if totalOut != entry.uncompSize {
             throw ZipError.decompressionFailed("\(entry.relativePath) (decoded \(totalOut) of \(entry.uncompSize))")
         }
@@ -646,7 +698,7 @@ enum ZipExtractor {
                     f += 8
                 }
                 if localHeaderOffset == 0xFFFFFFFF && f + 8 <= bodyEnd {
-                    localHeaderOffset = Int64(readUInt64(data, f))
+                    localHeaderOffset = Int64(exactly: readUInt64(data, f)) ?? -1
                 }
                 return
             }

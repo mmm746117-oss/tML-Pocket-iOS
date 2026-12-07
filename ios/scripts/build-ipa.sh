@@ -18,7 +18,7 @@ IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 echo "=== Host content-import regression tests ==="
 TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "${TEST_DIR}"' EXIT
-xcrun --sdk macosx swiftc -o "${TEST_DIR}/content-tests" ios/app/ZipExtractor.swift ios/tests/ContentPreflightTests.swift
+xcrun --sdk macosx swiftc -o "${TEST_DIR}/content-tests" ios/app/ZipExtractor.swift ios/app/ContentInventory.swift ios/app/TmodHeader.swift ios/tests/ContentPreflightTests.swift
 "${TEST_DIR}/content-tests"
 
 echo "=== [1/6] Fetching .NET iOS ARM64 CoreCLR runtime ==="
@@ -48,19 +48,18 @@ done
 
 if [[ -f "${REPO_ROOT}/build/game-references/tModLoader.dll" ]]; then
     echo "Found compile-only game references; building MobileLauncher.Patches & MobileLauncher.Gameplay..."
-    if dotnet build external/tML-Pocket-Patches/MobileLauncher.Patches.csproj -c Release -p:DirectoryBuildPropsPath="${REPO_ROOT}/managed/Directory.Build.props" -o "${MANAGED_STAGE}/patches-pub"; then
-        cp -f "${MANAGED_STAGE}/patches-pub/MobileLauncher.Patches.dll" "${MANAGED_STAGE}/launcher/"
-    else
-        echo "WARNING: MobileLauncher.Patches build failed; continuing without optional patches."
-    fi
-    if dotnet build managed/MobileLauncher.Gameplay/MobileLauncher.Gameplay.csproj -c Release -o "${MANAGED_STAGE}/gameplay-pub"; then
-        cp -f "${MANAGED_STAGE}/gameplay-pub/MobileLauncher.Gameplay.dll" "${MANAGED_STAGE}/launcher/"
-    else
-        echo "WARNING: MobileLauncher.Gameplay build failed; continuing without optional touch overlay."
-    fi
+    dotnet build external/tML-Pocket-Patches/MobileLauncher.Patches.csproj -c Release -p:DirectoryBuildPropsPath="${REPO_ROOT}/managed/Directory.Build.props" -o "${MANAGED_STAGE}/patches-pub"
+    cp "${MANAGED_STAGE}/patches-pub/MobileLauncher.Patches.dll" "${MANAGED_STAGE}/launcher/"
+    dotnet build managed/MobileLauncher.Gameplay/MobileLauncher.Gameplay.csproj -c Release -o "${MANAGED_STAGE}/gameplay-pub"
+    cp "${MANAGED_STAGE}/gameplay-pub/MobileLauncher.Gameplay.dll" "${MANAGED_STAGE}/launcher/"
 else
     echo "No build/game-references/tModLoader.dll found; building minimal vertical-slice PoC (Patches/Gameplay optional)."
 fi
+
+cmake -S ios/qualification -B "${BUILD_ROOT}/converter" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+cmake --build "${BUILD_ROOT}/converter" --target terraria_converter --parallel "${JOBS}"
 
 echo "=== [3/6] Cross-compiling iOS native stack (SDL3 Metal, sdl2-compat, FNA3D Metal, FAudio, libmain) ==="
 cmake -S ios/native -B "${NATIVE_BUILD}" \
@@ -77,6 +76,8 @@ cmake --build "${NATIVE_BUILD}" --target main FNA3D FAudio-shared SDL2 SDL3-shar
 echo "=== [4/6] Assembling tMLPocket.app bundle and normalizing @rpath install names ==="
 rm -rf "${PAYLOAD_DIR}" "${IPA_PATH}"
 mkdir -p "${APP_DIR}/Frameworks" "${APP_DIR}/runtime/bcl" "${APP_DIR}/launcher"
+
+cp "${BUILD_ROOT}/converter/converter/libterraria_converter.dylib" "${APP_DIR}/Frameworks/"
 
 # Copy CoreCLR native dylibs + BCL
 cp -f "${RUNTIME_STAGE}/native/"*.dylib "${APP_DIR}/Frameworks/"
@@ -179,15 +180,25 @@ xcrun --sdk iphoneos swiftc \
     -framework WebKit \
     -framework Foundation \
     -framework UniformTypeIdentifiers \
-    -lcompression \
+    -lterraria_converter -lcompression -lz \
     "${REPO_ROOT}/ios/app/AppDelegate.swift" \
     "${REPO_ROOT}/ios/app/IosLauncherState.swift" \
     "${REPO_ROOT}/ios/app/WebLauncherViewController.swift" \
     "${REPO_ROOT}/ios/app/LauncherViewController.swift" \
+    "${REPO_ROOT}/ios/app/TmodHeader.swift" \
+    "${REPO_ROOT}/ios/app/SystemQualification.swift" \
+    "${REPO_ROOT}/ios/app/ContentInventory.swift" \
     "${REPO_ROOT}/ios/app/ZipExtractor.swift" \
     -o "${APP_DIR}/tMLPocket"
 
+python3 - "${APP_DIR}/qualification.zip" <<'PYZIP'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w', compression=zipfile.ZIP_DEFLATED) as z:
+    z.writestr('probe.txt', b'tML Pocket')
+PYZIP
+python3 ios/scripts/make-content-inventory.py "${APP_DIR}/pocket-desktop-inventory-v1.txt"
 cp -f "${REPO_ROOT}/ios/app/Info.plist" "${APP_DIR}/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :TMLCommit string $(git rev-parse HEAD)" "${APP_DIR}/Info.plist"
 if [[ -n "${IOS_BUILD_NUMBER:-}" ]]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${IOS_BUILD_NUMBER}" "${APP_DIR}/Info.plist"
 fi
@@ -210,5 +221,6 @@ codesign --force --sign - --entitlements "${REPO_ROOT}/ios/app/entitlements.plis
 
 echo "=== [6/6] Packaging unsigned IPA ==="
 (cd "${BUILD_ROOT}" && zip -qry "${IPA_PATH}" Payload)
+python3 ios/scripts/verify-ipa.py "${IPA_PATH}"
 ls -lh "${IPA_PATH}"
 echo "Built iOS IPA: ${IPA_PATH}"

@@ -12,7 +12,6 @@ Directory.CreateDirectory(tempRoot);
 try
 {
     TestManagedHookSlotBasics();
-    TestMonoModCctorHook();
     TestCecilPatcherEndToEnd(tempRoot);
     Console.WriteLine("ALL iOS NO-JIT TESTS PASSED.");
     return 0;
@@ -79,17 +78,6 @@ static void TestManagedHookSlotBasics()
 
     ManagedHookSlot.ResetAll();
     Console.WriteLine("[PASS] TestManagedHookSlotBasics");
-}
-
-static void TestMonoModCctorHook()
-{
-    var cctor = typeof(ThrowingInstallVerifierFixture).TypeInitializer!;
-    using (new Hook(cctor, (Action<Action>)(_ => { })))
-    {
-        ThrowingInstallVerifierFixture.DistributionPlatform = 2;
-        Assert(ThrowingInstallVerifierFixture.DistributionPlatform == 2, "Hooked .cctor should not throw on first static access");
-    }
-    Console.WriteLine("[PASS] TestMonoModCctorHook");
 }
 
 static void TestCecilPatcherEndToEnd(string tempRoot)
@@ -214,10 +202,13 @@ static void TestCecilPatcherEndToEnd(string tempRoot)
         bool forceJitVisited = (bool)tmlAsm.GetType("Terraria.ModLoader.Core.AssemblyManager")!.GetField("Visited")!.GetValue(null)!;
         Assert(forceJitVisited, "ForceJITOnMethod must keep upstream logic while omitting PrepareMethod");
 
-        // 4. Offline InstallVerifier, SocialAPI, SteamedWraps, ModOrganizer.
-        InvokeStatic(tmlAsm, "Terraria.ModLoader.Engine.InstallVerifier", "Startup");
-        var distVal = tmlAsm.GetType("Terraria.ModLoader.Engine.InstallVerifier")!.GetField("DistributionPlatform")!.GetValue(null)!;
-        Assert(distVal.ToString() == "GoG", $"InstallVerifier.DistributionPlatform expected GoG, got {distVal}");
+        // An unsupported upstream installation verifier must still reject this fixture.
+        try
+        {
+            InvokeStatic(tmlAsm, "Terraria.ModLoader.Engine.InstallVerifier", "Startup");
+            throw new Exception("Installation verifier unexpectedly accepted the fixture");
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is TypeInitializationException) { }
 
         var socialModeEnum = tmlAsm.GetType("Terraria.Social.SocialMode")!;
         InvokeStatic(tmlAsm, "Terraria.Social.SocialAPI", "Initialize", Enum.Parse(socialModeEnum, "Steam"));
@@ -289,8 +280,12 @@ static void TestCecilPatcherEndToEnd(string tempRoot)
         }
         Assert(rejectedUnprepared, "MonoModHooks.Add must reject unprepared target with PlatformNotSupportedException");
 
-        // MonoModHooks.Modify logs warning and no-ops without throwing.
-        InvokeStatic(tmlAsm, "Terraria.ModLoader.MonoModHooks", "Modify", hookable, (Action)(() => { }));
+        try
+        {
+            InvokeStatic(tmlAsm, "Terraria.ModLoader.MonoModHooks", "Modify", hookable, (Action)(() => { }));
+            throw new Exception("Unsupported IL hook reported success");
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is PlatformNotSupportedException) { }
 
         // ModLoader.Unload clears all ManagedHookSlot chains back to baseline.
         InvokeStatic(tmlAsm, "Terraria.ModLoader.ModLoader", "Unload");
@@ -762,16 +757,6 @@ static void AddDefaultCtor(TypeDefinition type, MethodReference objCtor)
 
 delegate int CustomOrig(int x);
 delegate int CustomHook(CustomOrig orig, int x);
-
-static class ThrowingInstallVerifierFixture
-{
-    public static int DistributionPlatform;
-
-    static ThrowingInstallVerifierFixture()
-    {
-        throw new InvalidOperationException("tModLoader.UnknownVerificationOS");
-    }
-}
 
 static class LazyBinder
 {

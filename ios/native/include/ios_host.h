@@ -23,6 +23,8 @@ void tml_ios_set_callbacks(
 void tml_ios_set_orientation_callback(TmlIosOrientationCallback orientation_cb);
 int tml_pocket_bridge_set_orientation(int landscape);
 
+int tml_converter_synthetic_smoke(const char *scratch_path);
+
 // JIT, runtime & memory diagnostics.
 int tml_ios_is_jit_enabled(void);
 int tml_ios_is_coreclr_initialized(void);

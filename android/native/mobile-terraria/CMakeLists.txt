@@ -58,7 +58,7 @@ add_library(terraria_converter SHARED
 )
 if(ANDROID)
     target_sources(terraria_converter PRIVATE jni.cpp)
-elseif(APPLE AND TML_APPLE_CONVERTER_QUALIFICATION)
+elseif(TML_CONVERTER_QUALIFICATION)
     target_sources(terraria_converter PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/../../../ios/qualification/ConverterSmoke.cpp")
     target_include_directories(terraria_converter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

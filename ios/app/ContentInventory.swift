@@ -1,0 +1,109 @@
+import Foundation
+
+enum ContentInventory {
+    static let profile = "pocket-desktop-inventory-v1"
+    static let anchors = ["Images/Item_1.xnb", "Images/Tiles_0.xnb", "Fonts/Mouse_Text.xnb",
+                          "Sounds/Chat.xnb", "Sound Bank.xsb", "Wave Bank.xwb", "TerrariaMusic.xgs"]
+
+    static func hasHeader(_ path: String, under root: URL) -> Bool {
+        let base = root.resolvingSymlinksInPath().standardizedFileURL
+        let file = base.appendingPathComponent(path)
+        guard file.resolvingSymlinksInPath().standardizedFileURL.path == file.standardizedFileURL.path,
+              let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let length = values.fileSize, length > 10,
+              let handle = try? FileHandle(forReadingFrom: file) else { return false }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 14), header.count >= 10 else { return false }
+        switch file.pathExtension.lowercased() {
+        case "xnb":
+            let size = (0..<4).reduce(UInt64(0)) { $0 | (UInt64(header[6+$1]) << (8*$1)) }
+            return header.prefix(3) == Data("XNB".utf8) && [119, 109, 120].contains(header[3])
+                && [4, 5].contains(header[4]) && size == length
+                && (header[5] & 0xc0 == 0 || header.count == 14 && length > 14)
+        case "xwb": return length >= 52 && header.prefix(4) == Data("WBND".utf8)
+        case "xsb": return length >= 138 && header.prefix(4) == Data("SDBK".utf8)
+        case "xgs": return length >= 77 && header.prefix(4) == Data("XGSF".utf8)
+        default: return false
+        }
+    }
+
+    static func validate(at root: URL, paths: [String], cancelled: () -> Bool = { false }) throws {
+        guard !paths.isEmpty else { throw ZipExtractor.ZipError.invalidArchive("Content inventory unavailable") }
+        var firstFailures = [String]()
+        var failures = 0
+        for path in paths {
+            if cancelled() { throw ZipExtractor.ZipError.cancelled }
+            if !hasHeader(path, under: root) {
+                failures += 1
+                if firstFailures.count < 12 { firstFailures.append(path) }
+            }
+        }
+        if failures > 0 {
+            throw ZipExtractor.ZipError.invalidArchive("\(failures) missing or invalid resources in \(profile). First entries: " + firstFailures.joined(separator: ", "))
+        }
+    }
+
+    static func bundledPaths() throws -> [String] {
+        guard let url = Bundle.main.url(forResource: profile, withExtension: "txt") else {
+            throw ZipExtractor.ZipError.ioError("Bundled resource inventory missing")
+        }
+        return try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map(String.init)
+    }
+}
+
+extension ContentInventory {
+    static func stageFolder(_ selected: URL, at destination: URL,
+                            cancelled: () -> Bool, progress: (String, Int) -> Void) throws {
+        let fm = FileManager.default
+        let nested = selected.appendingPathComponent("Content")
+        let root = fm.fileExists(atPath: nested.appendingPathComponent("Images").path) ? nested : selected
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        var enumerationError: Error?
+        guard let iterator = fm.enumerator(at: root, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles],
+                                           errorHandler: { _, error in enumerationError = error; return false }) else {
+            throw ZipExtractor.ZipError.ioError("Unable to read the selected folder")
+        }
+        let prefix = root.standardizedFileURL.path + "/"
+        var files = [(URL, String)]()
+        var bytes: Int64 = 0
+        var entries = 0
+        for case let file as URL in iterator {
+            if cancelled() { throw ZipExtractor.ZipError.cancelled }
+            entries += 1
+            guard entries <= 100_000 else { throw ZipExtractor.ZipError.invalidArchive("Folder entry limit exceeded") }
+            let values = try file.resourceValues(forKeys: keys)
+            guard values.isSymbolicLink != true, file.standardizedFileURL.path.hasPrefix(prefix) else {
+                throw ZipExtractor.ZipError.invalidArchive("Folder contains a symbolic link or invalid path")
+            }
+            guard values.isRegularFile == true, ["xnb", "xgs", "xwb", "xsb"].contains(file.pathExtension.lowercased()) else { continue }
+            guard let size = values.fileSize, (0...2_147_483_648).contains(size) else {
+                throw ZipExtractor.ZipError.invalidArchive("Unsupported resource size")
+            }
+            bytes += Int64(size)
+            guard bytes <= 8_589_934_592 else { throw ZipExtractor.ZipError.invalidArchive("Resource folder exceeds 8 GiB") }
+            files.append((file, String(file.standardizedFileURL.path.dropFirst(prefix.count))))
+        }
+        if let error = enumerationError { throw error }
+        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+        let free = try fm.attributesOfFileSystem(forPath: destination.path)[.systemFreeSize] as? NSNumber
+        if let free = free, free.int64Value < bytes { throw ZipExtractor.ZipError.ioError("Insufficient storage for resource folder") }
+        for (index, entry) in files.enumerated() {
+            if cancelled() { throw ZipExtractor.ZipError.cancelled }
+            let target = destination.appendingPathComponent(entry.1)
+            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.copyItem(at: entry.0, to: target)
+            if index % 128 == 0 { progress("Copying resource folder", index * 100 / files.count) }
+        }
+    }
+
+    static func beforeLaunch(_ content: URL, completion: @escaping (Error?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try validate(at: content, paths: bundledPaths())
+                DispatchQueue.main.async { completion(nil) }
+            } catch {
+                DispatchQueue.main.async { completion(error) }
+            }
+        }
+    }
+}

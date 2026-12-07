@@ -137,33 +137,6 @@ public static class IosNoJitBridge
         _writingTextProp = null;
     }
 
-    public static void InstallVerifierStartup()
-    {
-        var game = _gameAssembly;
-        var content = _contentRoot ?? Environment.GetEnvironmentVariable("TML_ANDROID_CONTENT");
-        if (game is null || string.IsNullOrWhiteSpace(content))
-        {
-            return;
-        }
-
-        var verifier = game.GetType("Terraria.ModLoader.Engine.InstallVerifier", throwOnError: false);
-        if (verifier is null)
-        {
-            return;
-        }
-
-        var distribution = verifier.GetField("DistributionPlatform", Flags);
-        if (distribution is not null && distribution.FieldType.IsEnum)
-        {
-            distribution.SetValue(null, Enum.Parse(distribution.FieldType, "GoG"));
-        }
-
-        var vanillaExePath = verifier.GetField("vanillaExePath", Flags);
-        var parent = Directory.GetParent(content)?.FullName ?? content;
-        vanillaExePath?.SetValue(null, Path.Combine(parent, "Terraria.exe"));
-        Console.WriteLine($"[iOS No-JIT] Using validated Terraria resources: {content}");
-    }
-
     public static void SteamedWrapsInitialize()
     {
         var workshop = _gameAssembly?.GetType("Terraria.Social.Steam.SteamedWraps", throwOnError: false);

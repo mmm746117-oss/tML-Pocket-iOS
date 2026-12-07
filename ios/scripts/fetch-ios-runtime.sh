@@ -61,6 +61,9 @@ if [[ ! -f "${JIT_OVERLAY_TAR}" && -n "${JIT_OVERLAY_URL}" ]]; then
 fi
 
 if [[ -f "${JIT_OVERLAY_TAR}" ]]; then
+    if [[ "${RUNTIME_VERSION}" == "11.0.0" && -z "${IOS_CORECLR_JIT_TARBALL:-}" && -z "${IOS_CORECLR_JIT_URL:-}" ]]; then
+        echo "f4c7516e5e5dd0cf3c00794abbf5927eeb680b57aadbd6be1d0ffea43fc198f3  ${JIT_OVERLAY_TAR}" | shasum -a 256 -c -
+    fi
     OVERLAY_TMP="$(mktemp -d)"
     tar -xzf "${JIT_OVERLAY_TAR}" -C "${OVERLAY_TMP}"
     if [[ -d "${OVERLAY_TMP}/native" ]]; then

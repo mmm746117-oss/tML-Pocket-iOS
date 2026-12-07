@@ -1,0 +1,43 @@
+name: iOS portable qualification
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    paths:
+      - 'android/native/mobile-terraria/**'
+      - 'ios/qualification/**'
+      - 'managed/**'
+      - 'ui/launcher/**'
+      - '.github/workflows/ios-portable.yml'
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/launcher/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: build/portable/_deps/*-subbuild/*-populate-prefix/src/*.gz
+          key: converter-src-${{ hashFiles('android/native/mobile-terraria/CMakeLists.txt') }}
+      - run: python3 -m venv "$RUNNER_TEMP/tml-tools" && "$RUNNER_TEMP/tml-tools/bin/pip" install cmake==3.31.6 && echo "$RUNNER_TEMP/tml-tools/bin" >> "$GITHUB_PATH"
+      - run: cmake -S ios/qualification -B build/portable -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/portable --parallel 4
+      - run: ctest --test-dir build/portable --output-on-failure --output-junit converter-tests.xml
+      - run: dotnet run --project managed/MobileLauncher.Ios.Tests -c Release
+      - run: npm ci && npm run build
+        working-directory: ui/launcher
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: converter-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/portable/converter-tests.xml

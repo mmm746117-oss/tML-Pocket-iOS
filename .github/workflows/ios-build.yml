@@ -1,6 +1,13 @@
-name: Build iOS PoC IPA
+name: Build iOS qualification IPA
 
 on:
+  pull_request:
+    paths:
+      - 'ios/app/**'
+      - 'ios/native/**'
+      - 'ios/scripts/**'
+      - 'ios/tests/**'
+      - '.github/workflows/ios-build.yml'
   workflow_dispatch:
     inputs:
       runner:
@@ -18,9 +25,15 @@ on:
         default: true
         type: boolean
 
+concurrency:
+  group: ipa-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
+  portable:
+    uses: ./.github/workflows/ios-portable.yml
   build-ios-ipa:
-    runs-on: ${{ inputs.runner }}
+    needs: portable
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 45
     permissions:
       contents: write
@@ -31,10 +44,16 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Install pinned native build tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tml-cmake"
+          "$RUNNER_TEMP/tml-cmake/bin/pip" install cmake==3.31.6
+          echo "$RUNNER_TEMP/tml-cmake/bin" >> "$GITHUB_PATH"
+
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "10.0.x"
+          global-json-file: global.json
 
       - name: Setup Node.js & build React launcher UI
         uses: actions/setup-node@v4
@@ -53,28 +72,24 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/ios-cache
-          key: ios-coreclr-runtime-11.0.0-jit-v1
+          key: ios-deps-${{ hashFiles('ios/scripts/fetch-ios-runtime.sh', '.github/workflows/ios-build.yml') }}
 
       - name: Fetch compile-only tModLoader references (optional)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.fetch_tml_references != false }}
-        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p build/ios-cache build/game-references
           TML_ZIP="build/ios-cache/tModLoader.zip"
           if [[ ! -f "${TML_ZIP}" ]]; then
-            URL="$(curl -fsSL https://api.github.com/repos/tModLoader/tModLoader/releases/latest \
-              | python3 -c "import sys, json; assets = json.load(sys.stdin).get('assets', []); print(next((a['browser_download_url'] for a in assets if a['name'] == 'tModLoader.zip'), ''))")"
-            if [[ -n "${URL}" ]]; then
-              curl -fsSL "${URL}" -o "${TML_ZIP}"
-            fi
+            curl -fsSL --retry 3 https://github.com/tModLoader/tModLoader/releases/download/v2026.09.3.1/tModLoader.zip -o "${TML_ZIP}"
           fi
           if [[ -f "${TML_ZIP}" ]]; then
+            echo "5aaed81b245044286c3ade200f8bac9162ef932ee8ff11a31e05da49a186c07b  ${TML_ZIP}" | shasum -a 256 -c -
             TMP_REF="$(mktemp -d)"
             unzip -q -o "${TML_ZIP}" -d "${TMP_REF}"
             find "${TMP_REF}" -type f -name '*.dll' \
-              ! -path '*/ref/*' \
+              ! -path '*/ref/*' ! -path '*/native/*' \
               ! -name '*CodeAssist*.dll' \
               ! -name '*Analyzer*.dll' \
               ! -name 'MonoMod*.dll' \
@@ -142,11 +157,17 @@ jobs:
           pathlib.Path("build/ios/source.json").write_text(json.dumps(source, indent=2) + "\n")
           PY
 
-      - name: Upload iOS PoC IPA artifact
+      - name: Name candidate IPA
+        run: |
+          NAME="tMLPocket-iOS-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA::8}.ipa"
+          cp build/ios/tMLPocket-ios-unsigned.ipa "build/ios/$NAME"
+          echo "IPA_NAME=$NAME" >> "$GITHUB_ENV"
+
+      - name: Upload qualification IPA
         uses: actions/upload-artifact@v4
         with:
-          name: tMLPocket-ios-poc-ipa
-          path: build/ios/tMLPocket-ios-unsigned.ipa
+          name: ${{ env.IPA_NAME }}
+          path: build/ios/${{ env.IPA_NAME }}
           if-no-files-found: error
           retention-days: 14
 

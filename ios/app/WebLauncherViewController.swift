@@ -297,6 +297,12 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
 
     // MARK: - WKNavigationDelegate
 
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let url = navigationAction.request.url
+        decisionHandler(url?.scheme == Self.scheme && url?.host == "app" ? .allow : .cancel)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webReady = true
         pushSnapshot()
@@ -305,7 +311,9 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
     // MARK: - WKScriptMessageHandler (JS -> Swift)
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "launcherNative",
+        guard message.name == "launcherNative", message.frameInfo.isMainFrame,
+              message.frameInfo.request.url?.scheme == Self.scheme,
+              message.frameInfo.request.url?.host == "app",
               let raw = message.body as? String,
               let data = raw.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -386,10 +394,14 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             replyOk(id, data: true)
 
         case "openExternal":
-            if let urlStr = params["url"] as? String, let url = URL(string: urlStr) {
-                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            guard let urlStr = params["url"] as? String, let url = URL(string: urlStr),
+                  url.scheme?.lowercased() == "https", url.host != nil else {
+                replyErr(id, message: "Expected an HTTPS link")
+                return
             }
-            replyOk(id, data: true)
+            UIApplication.shared.open(url, options: [:]) { opened in
+                if opened { self.replyOk(id) } else { self.replyErr(id, message: "Could not open link") }
+            }
 
         case "mods.enable":
             let ids = (params["ids"] as? [String]) ?? []
@@ -524,8 +536,8 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             let kind = (params["kind"] as? String) ?? ""
             pendingPickRequestId = id
             pendingPickKind = kind
-            // Use UTType.data (files only, excluding folders) with asCopy: true so iOS does not enter folder-open mode or fail open-in-place.
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.data], asCopy: true)
+            let content = kind.hasPrefix("terraria")
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: content ? [.data, .folder] : [.data], asCopy: !content)
             picker.delegate = self
             picker.presentationController?.delegate = self
             picker.allowsMultipleSelection = (kind == "mod")
@@ -692,6 +704,20 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         }
 
         launching = true
+        updateStartupOverlay(title: "Checking resources", detail: ContentInventory.profile, progress: -1)
+        ContentInventory.beforeLaunch(contentDir) { [weak self] error in
+            guard let self = self else { return }
+            if let error = error {
+                self.launching = false
+                self.hideStartupOverlay()
+                self.replyErr(id, message: error.localizedDescription)
+                return
+            }
+            self.launchValidatedGame(id, tmlDll, contentDir)
+        }
+    }
+
+    private func launchValidatedGame(_ id: String, _ tmlDll: URL, _ contentDir: URL) {
         let interpMode = state.applyRuntimeEnvironment()
         let bundlePath = Bundle.main.bundlePath
         let docsPath = state.docsDir.path

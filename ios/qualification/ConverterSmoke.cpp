@@ -29,6 +29,31 @@ int tml_converter_synthetic_smoke(const char *workdir) noexcept
             "Stereo ADPCM block size");
         require(!encodeXnbLzx(pcm).empty(), "LZX encoding failed");
 
+        Image atlas(2, 1);
+        atlas.rgba = {1, 2, 3, 255, 200, 120, 60, 128};
+        Region crop{"fixture", 1, 0, 1, 1, 2, 0, 0, {}};
+        auto sprite = unpackSprite(atlas, crop);
+        require(sprite.width == 2 && sprite.height == 2, "Atlas crop dimensions");
+        const auto texture = texturePayload(std::move(sprite));
+        require(texture.size() == 36, "Texture payload size");
+        for (size_t i = 20; i < texture.size(); i += 4)
+            require(texture[i] == 100 && texture[i + 1] == 60 && texture[i + 2] == 30 &&
+                texture[i + 3] == 128, "Atlas crop or premultiplied alpha mismatch");
+        crop.x = 2;
+        try {
+            unpackSprite(atlas, crop);
+            throw std::logic_error("Invalid crop accepted");
+        } catch (const std::runtime_error &) { }
+        try {
+            Image oversized(8193, 8193);
+            throw std::logic_error("Oversized texture accepted");
+        } catch (const std::runtime_error &) { }
+        try {
+            Reader truncated{View(pcm).first(1)};
+            truncated.read<uint32_t>();
+            throw std::logic_error("Truncated field accepted");
+        } catch (const std::runtime_error &) { }
+
         constexpr std::array<std::string_view, 1> readers{"SyntheticReader"};
         const auto output = root / "synthetic.xnb";
         writeXnb(output, readers, pcm, false);
@@ -52,7 +77,7 @@ int tml_converter_synthetic_smoke(const char *workdir) noexcept
             rejected = std::string_view(e.what()) == "Resource inventory is missing";
         }
         require(rejected && !fs::exists(root / "result"), "Missing profile not rejected");
-        std::puts("PASS: ADPCM mono/stereo, LZX, XNB header, missing profile rejection");
+        std::puts("PASS: atlas crop, premultiplied RGBA, dimension limit, truncated field, ADPCM mono/stereo, LZX, XNB header, missing profile rejection");
         return 0;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "FAIL: %s\n", e.what());

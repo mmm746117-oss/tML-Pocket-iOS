@@ -183,12 +183,12 @@ public sealed class ManagedHookSlot
         }
     }
 
-    /// <summary>Entry point for Cecil-rewritten Terraria.ModLoader.MonoModHooks.Modify (graceful no-op).</summary>
+    /// <summary>Entry point for Cecil-rewritten Terraria.ModLoader.MonoModHooks.Modify.</summary>
     public static void SkipModify(MethodBase? orig, Delegate? callback)
     {
         string target = orig is not null ? FormatKey(orig) : "<unknown>";
-        Console.Error.WriteLine(
-            $"[iOS No-JIT] Skipped unsupported IL hook (MonoModHooks.Modify) for {target}; original method unchanged.");
+        throw new PlatformNotSupportedException(
+            $"[iOS compatibility] Unsupported IL hook (MonoModHooks.Modify) for {target}; original method unchanged.");
     }
 
     /// <summary>Adapts an arbitrary delegate to a compatible target delegate type when linking chains.</summary>
