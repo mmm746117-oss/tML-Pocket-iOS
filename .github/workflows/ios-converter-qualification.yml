@@ -1,6 +1,16 @@
 name: Qualify Apple Mobile Converter
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS host runner (iOS output remains arm64)"
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-26-intel
+          - macos-15
+          - macos-26
   push:
     paths:
       - 'ios/qualification/**'
@@ -11,7 +21,7 @@ permissions:
   contents: read
 jobs:
   qualification:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4

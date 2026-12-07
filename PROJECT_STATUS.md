@@ -20,3 +20,7 @@ Open the iOS JIT sheet, run Runtime & Metal Self-Test, export the report with de
 The converter's C++ implementation is shared with Android; the Apple target omits JNI and the ELF-only linker flag. An independent CMake project compiles and links the core on macOS and arm64 iOS using the existing pinned dependency definitions. The macOS executable tests synthetic ADPCM, LZX, XNB output and fail-closed behavior for missing conversion profiles. The iOS gate checks the resulting Mach-O architecture, platform and exported test entry point; it does not execute iOS code.
 
 Run the workflow **Qualify Apple Mobile Converter**, or on a Mac run `bash ios/scripts/qualify-converter.sh`. No game assets are required. This is deliberately separate from the IPA build until the gate passes. Compilation, host execution and real device behavior are unverified until actual results arrive. Profile compatibility and authorized game asset acquisition are separate blockers.
+
+## CI runner incident — December 8, 2026
+
+Qualification runs #2 and #3 failed before runner acquisition; GitHub reported hosted macOS ARM64 capacity constraints. The qualification workflow now defaults to macos-15-intel, with alternate Intel/ARM64 labels selectable on manual dispatch. The script still cross-compiles for iOS arm64 and checks Mach-O architecture and platform. Intel host smoke tests do not replace physical iOS execution. No source compilation outcome has yet been established.
