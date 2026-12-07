@@ -28,5 +28,39 @@ struct ContentPreflightTests {
         try Data([88, 78, 66, 119, 5, 0, 11, 0, 0, 0, 0]).write(to: target)
         try fm.createSymbolicLink(at: file, withDestinationURL: target)
         check(false, "symlink image rejected")
+        let fixtures = URL(fileURLWithPath: CommandLine.arguments[1])
+        for name in ["stored", "deflated"] {
+            let destination = root.appendingPathComponent(name)
+            try ZipExtractor.extract(zipURL: fixtures.appendingPathComponent(name + ".zip"), to: destination)
+            let data = try Data(contentsOf: destination.appendingPathComponent("probe.txt"))
+            precondition(data == Data("tML Pocket".utf8))
+        }
+        for name in ["truncated", "checksum"] {
+            do {
+                try ZipExtractor.extract(zipURL: fixtures.appendingPathComponent(name + ".zip"), to: root.appendingPathComponent(name))
+                fatalError("Accepted " + name)
+            } catch is ZipExtractor.ZipError { print("PASS: rejected " + name) }
+        }
+        let filtered = root.appendingPathComponent("filtered")
+        try ZipExtractor.extract(zipURL: fixtures.appendingPathComponent("filtered.zip"), to: filtered, mode: .terrariaContent)
+        let content = filtered.appendingPathComponent("Content")
+        precondition(!fm.fileExists(atPath: content.appendingPathComponent("extra.exe").path))
+        try ContentInventory.validate(at: content, paths: ["Images/Item_1.xnb"])
+        do {
+            try ContentInventory.validate(at: content, paths: ContentInventory.anchors)
+            fatalError("Single image passed baseline inventory")
+        } catch is ZipExtractor.ZipError { print("PASS: incomplete inventory rejected") }
+        do {
+            try ZipExtractor.extract(zipURL: fixtures.appendingPathComponent("stored.zip"), to: root.appendingPathComponent("cancel"), cancelled: { true })
+            fatalError("Cancellation ignored")
+        } catch ZipExtractor.ZipError.cancelled { print("PASS: cancellation") }
+        let mod = root.appendingPathComponent("fixture.tmod")
+        let body = Data([4]) + Data("Demo".utf8) + Data([3]) + Data("1.0".utf8)
+        let header = Data("TMOD".utf8) + Data([3]) + Data("1.4".utf8) + Data(repeating: 0, count: 276)
+        try (header + Data([UInt8(body.count), 0, 0, 0]) + body).write(to: mod)
+        let metadata = try TmodHeader(mod)
+        precondition(metadata.name == "Demo" && metadata.version == "1.0" && metadata.loaderVersion == "1.4")
+        print("PASS: modern tmod header, content resource filter and ZIP round trip")
+
     }
 }

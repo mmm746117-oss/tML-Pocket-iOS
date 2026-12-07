@@ -19,7 +19,8 @@ echo "=== Host content-import regression tests ==="
 TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "${TEST_DIR}"' EXIT
 xcrun --sdk macosx swiftc -o "${TEST_DIR}/content-tests" ios/app/ZipExtractor.swift ios/app/ContentInventory.swift ios/app/TmodHeader.swift ios/tests/ContentPreflightTests.swift
-"${TEST_DIR}/content-tests"
+python3 ios/tests/make-fixtures.py "${TEST_DIR}/fixtures"
+"${TEST_DIR}/content-tests" "${TEST_DIR}/fixtures"
 
 echo "=== [1/6] Fetching .NET iOS ARM64 CoreCLR runtime ==="
 bash ios/scripts/fetch-ios-runtime.sh "${RUNTIME_STAGE}"
@@ -191,11 +192,7 @@ xcrun --sdk iphoneos swiftc \
     "${REPO_ROOT}/ios/app/ZipExtractor.swift" \
     -o "${APP_DIR}/tMLPocket"
 
-python3 - "${APP_DIR}/qualification.zip" <<'PYZIP'
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1], 'w', compression=zipfile.ZIP_DEFLATED) as z:
-    z.writestr('probe.txt', b'tML Pocket')
-PYZIP
+cp "${TEST_DIR}/fixtures/deflated.zip" "${APP_DIR}/qualification.zip"
 python3 ios/scripts/make-content-inventory.py "${APP_DIR}/pocket-desktop-inventory-v1.txt"
 cp -f "${REPO_ROOT}/ios/app/Info.plist" "${APP_DIR}/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :TMLCommit string $(git rev-parse HEAD)" "${APP_DIR}/Info.plist"
