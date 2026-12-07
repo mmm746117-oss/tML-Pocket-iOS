@@ -50,10 +50,20 @@ if(NOT mobile_lz4_POPULATED)
     FetchContent_Populate(mobile_lz4)
 endif()
 
+# Keep the existing Android JNI target unchanged while allowing an isolated Apple
+# feasibility build to compile/link the same conversion core without JNI.
 add_library(terraria_converter SHARED
-    adpcm.cpp control_art.cpp converter.cpp fsb5.c jni.cpp lzx.cpp unity.cpp xnb.cpp
+    adpcm.cpp control_art.cpp converter.cpp fsb5.c lzx.cpp unity.cpp xnb.cpp
     "${mobile_lz4_SOURCE_DIR}/lib/lz4.c"
 )
+if(ANDROID)
+    target_sources(terraria_converter PRIVATE jni.cpp)
+elseif(APPLE AND TML_APPLE_CONVERTER_QUALIFICATION)
+    target_sources(terraria_converter PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/../../../ios/qualification/ConverterSmoke.cpp")
+else()
+    message(FATAL_ERROR "Unsupported mobile converter target")
+endif()
 target_compile_features(terraria_converter PRIVATE cxx_std_20)
 # Debug APKs also transcode the full soundtrack on the device.
 foreach(target IN ITEMS terraria_converter libvgmstream vorbisfile vorbis ogg)
@@ -62,4 +72,6 @@ endforeach()
 set_target_properties(terraria_converter PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
 target_include_directories(terraria_converter PRIVATE "${mobile_vgmstream_SOURCE_DIR}/src" "${mobile_lz4_SOURCE_DIR}/lib")
 target_link_libraries(terraria_converter PRIVATE libvgmstream vorbisfile vorbis ogg m z)
-target_link_options(terraria_converter PRIVATE "-Wl,--exclude-libs,ALL")
+if(ANDROID)
+    target_link_options(terraria_converter PRIVATE "-Wl,--exclude-libs,ALL")
+endif()

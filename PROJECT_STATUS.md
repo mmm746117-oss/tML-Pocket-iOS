@@ -14,3 +14,9 @@ The Android converter depends on a Unity bundle and resource stream, a version-s
 ## Device gate (no game files needed)
 
 Open the iOS JIT sheet, run Runtime & Metal Self-Test, export the report with device, RAM and JIT mode. Try the supported No-JIT mode separately if JIT is inactive. After runtime qualification and compatible authorized assets, test vanilla launch, world creation, save/reload, then small mods and Calamity. No claim of a successful gameplay launch yet.
+
+## Phase 2A — isolated Apple converter qualification
+
+The converter's C++ implementation is shared with Android; the Apple target omits JNI and the ELF-only linker flag. An independent CMake project compiles and links the core on macOS and arm64 iOS using the existing pinned dependency definitions. The macOS executable tests synthetic ADPCM, LZX, XNB output and fail-closed behavior for missing conversion profiles. The iOS gate checks the resulting Mach-O architecture, platform and exported test entry point; it does not execute iOS code.
+
+Run the workflow **Qualify Apple Mobile Converter**, or on a Mac run `bash ios/scripts/qualify-converter.sh`. No game assets are required. This is deliberately separate from the IPA build until the gate passes. Compilation, host execution and real device behavior are unverified until actual results arrive. Profile compatibility and authorized game asset acquisition are separate blockers.

@@ -1,0 +1,19 @@
+name: Qualify Apple Mobile Converter
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ios/qualification/**'
+      - 'ios/scripts/qualify-converter.sh'
+      - 'android/native/mobile-terraria/**'
+      - '.github/workflows/ios-converter-qualification.yml'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run macOS synthetic checks; cross-link arm64 iOS
+        run: bash ios/scripts/qualify-converter.sh
