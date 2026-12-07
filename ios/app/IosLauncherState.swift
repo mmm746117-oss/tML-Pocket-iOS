@@ -488,14 +488,15 @@ final class IosLauncherState {
         let mib: UInt64 = 1024 * 1024
         let totalBytes = tml_ios_physical_memory_bytes()
         let availBytes = tml_ios_available_memory_bytes()
-        let totalMiB = max(1024, Int(totalBytes / mib))
-        let availableMiB = availBytes > 0 ? min(totalMiB, Int(availBytes / mib)) : totalMiB / 2
-        let usedMiB = max(0, totalMiB - availableMiB)
-        let maxLimitMiB = max(1024, min(totalMiB - 512, 8192))
+        let totalMiB = Int(totalBytes / mib)
+        let availableMiB = Int(availBytes / mib)
+        let usedMiB = max(0, Int(tml_pocket_bridge_recent_process_pss_kib()) / 1024)
+        let maxLimitMiB = max(0, min(availableMiB, 8192))
         let defaultLimitMiB = min(maxLimitMiB, max(512, (availableMiB * 55) / 100))
         return [
             "totalMiB": totalMiB,
             "availableMiB": availableMiB,
+            "availableMemoryKnown": availBytes > 0,
             "usedMiB": usedMiB,
             "defaultLimitMiB": defaultLimitMiB,
             "maxLimitMiB": maxLimitMiB

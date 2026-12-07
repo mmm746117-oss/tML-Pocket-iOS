@@ -28,6 +28,9 @@ with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(sys.argv[1]) as ipa:
     apps = list((Path(tmp).resolve() / "Payload").glob("*.app"))
     need(len(apps) == 1, "Expected one app")
     app, = apps
+    need(not any((app / "ui").rglob("terraria-mobile-store.jpg")), "Unqualified store artwork in UI")
+    need(not any((app / "ui").rglob("controls-world-preview.png")), "Game preview artwork in UI")
+    need((app / "Licenses/LICENSE").is_file(), "Missing distribution license")
     info = plistlib.loads((app / "Info.plist").read_bytes())
     need(info["MinimumOSVersion"] == "15.0" and set(info["UIDeviceFamily"]) == {1, 2}, "Unexpected deployment target")
     libs = app / "Frameworks"

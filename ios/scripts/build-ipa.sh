@@ -88,22 +88,30 @@ cp -f "${RUNTIME_STAGE}/bcl/"*.dll "${APP_DIR}/runtime/bcl/"
 # Copy managed launcher + MonoMod.iOS
 cp -R "${MANAGED_STAGE}/launcher/"* "${APP_DIR}/launcher/"
 
-# Bundle React launcher UI assets if built (Milestone 2 WKWebView shell).
-UI_SRC=""
-if [[ -f "${REPO_ROOT}/ui/launcher/dist/index.html" ]]; then
-    UI_SRC="${REPO_ROOT}/ui/launcher/dist"
-elif [[ -f "${REPO_ROOT}/android/app/src/main/assets/ui/index.html" ]]; then
-    UI_SRC="${REPO_ROOT}/android/app/src/main/assets/ui"
+UI_SRC="${REPO_ROOT}/ui/launcher/dist"
+if [[ ! -f "${UI_SRC}/ios-ui.txt" ]]; then
+    echo "Build the iOS launcher UI with npm --prefix ui/launcher run build -- --mode ios" >&2
+    exit 1
 fi
+mkdir -p "${APP_DIR}/ui"
+cp -R "${UI_SRC}/." "${APP_DIR}/ui/"
+find "${APP_DIR}/ui" -name '*.map' -delete
 
-if [[ -n "${UI_SRC}" ]]; then
-    mkdir -p "${APP_DIR}/ui"
-    cp -R "${UI_SRC}/"* "${APP_DIR}/ui/"
-    find "${APP_DIR}/ui" -name '*.map' -delete
-    echo "  Bundled React launcher UI <- ${UI_SRC}"
-else
-    echo "  Note: React launcher UI dist not found; app will use native UIKit fallback shell."
-fi
+# Preserve distribution notices alongside the linked native components.
+NOTICE_DIR="${APP_DIR}/Licenses"
+mkdir -p "${NOTICE_DIR}"
+cp LICENSE THIRD_PARTY_NOTICES.md "${NOTICE_DIR}/"
+cp external/FNA3D/LICENSE "${NOTICE_DIR}/FNA3D.txt"
+cp external/FNA3D/MojoShader/LICENSE.txt "${NOTICE_DIR}/MojoShader.txt"
+cp external/FAudio/LICENSE "${NOTICE_DIR}/FAudio.txt"
+cp external/tML-Pocket-Patches/LICENSE "${NOTICE_DIR}/tML-Pocket-Patches.txt"
+cp "${TML_SDL3_SOURCE_DIR:-${NATIVE_BUILD}/_deps/sdl3-src}/LICENSE.txt" "${NOTICE_DIR}/SDL3.txt"
+cp "${NATIVE_BUILD}/_deps/sdl2_compat-src/LICENSE.txt" "${NOTICE_DIR}/sdl2-compat.txt"
+DEPS="${BUILD_ROOT}/converter/_deps"
+cp "${DEPS}/mobile_lz4-src/lib/LICENSE" "${NOTICE_DIR}/LZ4.txt"
+cp "${DEPS}/mobile_vgmstream-src/COPYING" "${NOTICE_DIR}/vgmstream.txt"
+cp "${DEPS}/mobile_ogg-src/COPYING" "${NOTICE_DIR}/Ogg.txt"
+cp "${DEPS}/mobile_vorbis-src/COPYING" "${NOTICE_DIR}/Vorbis.txt"
 
 # Locate and copy our built native dylibs (dereferencing symlinks into real Mach-O binaries).
 copy_native_dylib() {

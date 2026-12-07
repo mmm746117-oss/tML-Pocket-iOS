@@ -16,7 +16,7 @@ cmake --build build/portable --parallel 4
 ctest --test-dir build/portable --output-on-failure
 dotnet run --project managed/MobileLauncher.Ios.Tests -c Release
 npm --prefix ui/launcher ci
-npm --prefix ui/launcher run build
+npm --prefix ui/launcher run build -- --mode ios
 ```
 
 **Apple build.** The converter-only workflow runs synthetic fixtures on macOS and checks the linked iOS library with lipo, vtool, nm and otool. On a Mac run `bash ios/scripts/qualify-converter.sh`. The IPA workflow builds the React UI, installs compile references, builds the app and verifies its final archive, architectures, load commands and signature. Full build commands are in [.github/workflows/ios-build.yml](.github/workflows/ios-build.yml). The ad-hoc signature and declared entitlements are build evidence; the guest's effective signing and permissions require device verification.
