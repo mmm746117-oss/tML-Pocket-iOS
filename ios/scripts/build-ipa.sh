@@ -81,6 +81,7 @@ mkdir -p "${APP_DIR}/Frameworks" "${APP_DIR}/runtime/bcl" "${APP_DIR}/launcher"
 cp "${BUILD_ROOT}/converter/converter/libterraria_converter.dylib" "${APP_DIR}/Frameworks/"
 
 # Copy CoreCLR native dylibs + BCL
+cp "${RUNTIME_STAGE}/runtime-source.txt" "${APP_DIR}/runtime/"
 cp -f "${RUNTIME_STAGE}/native/"*.dylib "${APP_DIR}/Frameworks/"
 cp -f "${RUNTIME_STAGE}/bcl/"*.dll "${APP_DIR}/runtime/bcl/"
 

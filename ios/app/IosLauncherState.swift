@@ -26,6 +26,7 @@ final class IosLauncherState {
     let settingsFile: URL
 
     private let stateQueue = DispatchQueue(label: "app.com.tmlpocket.ios.launcher.state")
+    private var modCache: [URL: (size: Int, modified: Date, metadata: TmodHeader?)] = [:]
     private var logLines: [String] = []
     private var preferences: [String: Any] = [:]
     private var releaseCache: [String: CachedRelease] = [:]
@@ -129,7 +130,6 @@ final class IosLauncherState {
             "managedHeapLimitMiB": 0,
             "controlTextureSource": "drawn",
             "iosRuntimeMode": "auto",
-            "iosWxMode": 0,
             "iosPerfPreset": constrained ? "low-end" : "recommended",
             "noticeAccepted": true,
             "enabledPatches": ["mobile-perf"]
@@ -181,10 +181,7 @@ final class IosLauncherState {
         set { updatePreferences(["iosRuntimeMode": newValue]) }
     }
 
-    var iosWxMode: Int {
-        get { (readPreferences()["iosWxMode"] as? Int) ?? 0 }
-        set { updatePreferences(["iosWxMode": newValue]) }
-    }
+
 
     var iosPerfPreset: String {
         get { (readPreferences()["iosPerfPreset"] as? String) ?? "recommended" }
@@ -276,38 +273,78 @@ final class IosLauncherState {
         try data.write(to: enabledModsFile, options: .atomic)
     }
 
+    private func modMetadata(_ url: URL, _ size: Int, _ modified: Date) -> TmodHeader? {
+        if let cached = stateQueue.sync(execute: { modCache[url] }),
+           cached.size == size && cached.modified == modified { return cached.metadata }
+        let metadata = try? TmodHeader(url)
+        stateQueue.sync { modCache[url] = (size, modified, metadata) }
+        return metadata
+    }
+
     func listMods() -> [[String: Any]] {
-        let fm = FileManager.default
-        guard let items = try? fm.contentsOfDirectory(
-            at: modsDir,
-            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]
-        ) else {
-            return []
-        }
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
+        let items = (try? FileManager.default.contentsOfDirectory(at: modsDir, includingPropertiesForKeys: Array(keys))) ?? []
         let enabled = readEnabledModIds()
-        var result: [[String: Any]] = []
+        var result = [[String: Any]]()
         for url in items where url.pathExtension.lowercased() == "tmod" {
-            let id = url.deletingPathExtension().lastPathComponent
-            let metadata = try? TmodHeader(url)
-            let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-            let size = vals?.fileSize ?? 0
-            let modified = Int64((vals?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000.0)
-            result.append([
-                "id": id,
-                "title": metadata?.name ?? id,
-                "version": metadata?.version ?? "unknown",
-                "loaderVersion": metadata?.loaderVersion ?? "unknown",
-                "author": "",
-                "description": "",
-                "deps": [String](),
-                "side": 0,
-                "size": size,
-                "enabled": enabled.contains(id),
-                "changed": modified
-            ])
+            guard let vals = try? url.resourceValues(forKeys: keys), vals.isRegularFile == true, vals.isSymbolicLink != true else { continue }
+            let filename = url.deletingPathExtension().lastPathComponent
+            let size = vals.fileSize ?? 0, date = vals.contentModificationDate ?? .distantPast
+            let meta = modMetadata(url, size, date)
+            let id = meta?.name ?? filename
+            var row: [String: Any] = ["id": id, "file": url.lastPathComponent, "title": meta?.title ?? filename,
+                "version": meta?.version ?? "unknown", "loaderVersion": meta?.loaderVersion ?? "unknown",
+                "author": meta?.author ?? "", "description": "", "deps": meta?.dependencies ?? [],
+                "optionalDeps": meta?.optionalDependencies ?? [], "side": meta?.side ?? 0,
+                "enabled": enabled.contains(id), "size": size, "changed": Int64(date.timeIntervalSince1970 * 1000)]
+            if meta == nil { row["error"] = "Unrecognized mod metadata" }
+            result.append(row)
         }
-        result.sort { (($0["id"] as? String) ?? "") < (($1["id"] as? String) ?? "") }
-        return result
+        let groups = Dictionary(grouping: result, by: { $0["id"] as? String ?? "" })
+        for index in result.indices {
+            let id = result[index]["id"] as? String ?? ""
+            if groups[id]?.count != 1 { result[index]["error"] = "Multiple files declare the same mod name" }
+            var dependencies = [[String: Any]]()
+            for key in ["deps", "optionalDeps"] {
+                for reference in result[index][key] as? [String] ?? [] {
+                    let parts = reference.components(separatedBy: "@")
+                    let name = parts[0].trimmingCharacters(in: .whitespaces)
+                    let minimum = parts.count == 2 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
+                    let matches = groups[name] ?? []
+                    let installed = matches.count == 1 && matches[0]["error"] == nil ? matches[0]["version"] as? String : nil
+                    var status = enabled.contains(name) ? "enabled" : "disabled"
+                    if installed == nil { status = "missing" }
+                    else if !minimum.isEmpty, let version = TmodHeader.versionParts(installed ?? ""),
+                            let needed = TmodHeader.versionParts(minimum), version.lexicographicallyPrecedes(needed) { status = "outdated" }
+                    if parts.count > 2 || (!minimum.isEmpty && TmodHeader.versionParts(minimum) == nil) {
+                        result[index]["error"] = "Unsupported dependency version in " + reference
+                    }
+                    dependencies.append(["name": name, "title": name, "requiredVersion": minimum, "installedVersion": installed ?? "",
+                                         "optional": key == "optionalDeps", "status": status])
+                }
+            }
+            result[index]["dependencies"] = dependencies
+        }
+        return result.sorted { ($0["id"] as? String ?? "") < ($1["id"] as? String ?? "") }
+    }
+
+    private func resolvedModSet(_ requested: Set<String>) throws -> Set<String> {
+        let groups = Dictionary(grouping: listMods(), by: { $0["id"] as? String ?? "" })
+        var queue = Array(requested), resolved = Set<String>()
+        while let id = queue.popLast() {
+            if !resolved.insert(id).inserted { continue }
+            guard let rows = groups[id], rows.count == 1, rows[0]["error"] == nil else {
+                throw ZipExtractor.ZipError.ioError("Missing, duplicate or invalid mod: " + id)
+            }
+            for dep in rows[0]["dependencies"] as? [[String: Any]] ?? [] where dep["optional"] as? Bool == false {
+                let name = dep["name"] as? String ?? "unknown"
+                if ["missing", "outdated"].contains(dep["status"] as? String ?? "") {
+                    throw ZipExtractor.ZipError.ioError("\(id) requires \(name) \(dep["requiredVersion"] as? String ?? ""). Install a compatible version first.")
+                }
+                queue.append(name)
+            }
+        }
+        return resolved
     }
 
     func countInstalledMods() -> Int {
@@ -317,27 +354,32 @@ final class IosLauncherState {
         return items.filter { $0.pathExtension.lowercased() == "tmod" }.count
     }
 
+    func checkEnabledModDependencies() throws {
+        let enabled = readEnabledModIds()
+        let missing = try resolvedModSet(enabled).subtracting(enabled)
+        if !missing.isEmpty { throw ZipExtractor.ZipError.ioError("Enable required mods: " + missing.sorted().joined(separator: ", ")) }
+    }
+
     func setModsEnabled(ids: [String], enabled: Bool) throws {
-        var current = readEnabledModIds()
-        for id in ids {
-            if enabled {
-                current.insert(id)
-            } else {
-                current.remove(id)
-            }
+        let current = readEnabledModIds()
+        if enabled {
+            try writeEnabledModIds(current.union(resolvedModSet(Set(ids))))
+        } else {
+            try writeEnabledModIds(current.subtracting(ids))
         }
-        try writeEnabledModIds(current)
         notifySnapshotChanged()
     }
 
     func deleteMod(id: String) throws {
-        let safeId = (id as NSString).lastPathComponent
-        let file = modsDir.appendingPathComponent("\(safeId).tmod")
-        if FileManager.default.fileExists(atPath: file.path) {
-            try FileManager.default.removeItem(at: file)
+        let matches = listMods().filter { $0["id"] as? String == id }
+        guard matches.count == 1, let filename = matches[0]["file"] as? String else {
+            throw ZipExtractor.ZipError.ioError("Missing or ambiguous mod file")
         }
+        let file = modsDir.appendingPathComponent(filename)
         var current = readEnabledModIds()
-        current.remove(safeId)
+        current.remove(id)
+        if try resolvedModSet(current).contains(id) { throw ZipExtractor.ZipError.ioError("Another enabled mod requires " + id) }
+        try FileManager.default.removeItem(at: file)
         try writeEnabledModIds(current)
         notifySnapshotChanged()
     }
@@ -381,7 +423,7 @@ final class IosLauncherState {
         guard let arr = try JSONSerialization.jsonObject(with: data) as? [String] else {
             throw NSError(domain: "tMLPocket", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid modpack JSON"])
         }
-        try writeEnabledModIds(Set(arr))
+        try writeEnabledModIds(resolvedModSet(Set(arr)))
         notifySnapshotChanged()
     }
 
@@ -1017,14 +1059,13 @@ final class IosLauncherState {
         default: // "auto" — automatically use RyuJIT whenever StikDebug/TrollStore JIT is active.
             interpMode = jitActive ? 0 : 3
         }
-        let wxMode = (prefs["iosWxMode"] as? Int) ?? 0
         let scalePct = (prefs["renderResolutionPercent"] as? Int) ?? 100
         let fixed1080p = (prefs["fixed1080p"] as? Bool) ?? false
         let memMode = (prefs["managedMemoryMode"] as? String) ?? "balanced"
         let perfPreset = (prefs["iosPerfPreset"] as? String) ?? "recommended"
         let patches = enabledPatchIds()
 
-        setenv("DOTNET_EnableWriteXorExecute", wxMode == 0 ? "0" : "1", 1)
+        setenv("DOTNET_EnableWriteXorExecute", "1", 1)
         setenv("TML_RENDER_RESOLUTION_PERCENT", String(scalePct), 1)
         setenv("TML_FIXED_2400_1080", fixed1080p ? "1" : "0", 1)
 
@@ -1052,7 +1093,7 @@ final class IosLauncherState {
             unsetenv("TML_PERF_PRESET")
         }
 
-        appendLog("[Launcher] Env: mode=\(runtimeMode), interp=\(interpMode), W^X=\(wxMode), scale=\(scalePct)%, gc=\(gcConserve), patches=[\(patchList)], preset=\(perfPreset), jit=\(jitActive ? 1 : 0)")
+        appendLog("[Launcher] Env: mode=\(runtimeMode), interp=\(interpMode), W^X=1, scale=\(scalePct)%, gc=\(gcConserve), patches=[\(patchList)], preset=\(perfPreset), jit=\(jitActive ? 1 : 0)")
         return interpMode
     }
 }

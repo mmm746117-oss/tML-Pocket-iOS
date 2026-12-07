@@ -1,0 +1,12 @@
+# Known issues and troubleshooting
+
+| Symptom | Evidence and next diagnostic |
+| --- | --- |
+| No installed Terraria app found | Use the Files picker with owned exported resources. Raw App Store app inspection is unavailable. |
+| Content import rejected | Read the missing/invalid path list and compare the selected edition and release. A partial export or raw Unity assets cannot satisfy the desktop inventory. |
+| Old installation disappeared on a historical build | Preserve any games/.backup-* directories before changing the installation. Earlier versions used anonymous backups. New imports swap the live and staged directories atomically. |
+| UnknownVerificationOS | The upstream desktop installation verifier has no qualified iOS path. Record the edition and release; do not classify resource presence as proof of ownership. |
+| Missing modDependency / unsupported IL modification | Check the exact .tmod release and dependency set. Use a test profile; a skipped mechanic invalidates the gameplay qualification. |
+| Runtime reports initialization failure | Export the JSON report. Record runtime selection, JIT probe status, build and process memory; restart fully before changing runtime mode. |
+| Runner never acquired | Inspect the Actions check annotation. Retry on a listed alternative host when available. Source edits do not resolve capacity incidents. |
+| Files picker does not appear in LiveContainer | Review the guest's Fix File Picker setting in LiveContainer and retry. |

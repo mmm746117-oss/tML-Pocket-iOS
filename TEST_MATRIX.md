@@ -1,0 +1,18 @@
+# Physical qualification batch
+
+Record the IPA filename and SHA, iPad hardware and OS, LiveContainer version, runtime mode, resource source/version, tML version, exact mod versions and test duration. Mark each row PASS, FAIL, SKIPPED, BLOCKED, UNSUPPORTED or REQUIRES DEVICE VERIFICATION. Stop at a failed prerequisite and retain the report and first error.
+
+| Order | Device check | Required evidence |
+| --- | --- | --- |
+| 1 | Start candidate with a new guest container. Open iOS JIT and run Complete System Test. Repeat in a freshly restarted process for each available mode. | Save JSON; compare requested mode, debug flag, managed results, converter, filesystem, ZIP, Metal and audio probes |
+| 2 | Select owned matching Content and the official tML release. Cancel a repeat import, then import an incomplete copy. | Inventory diagnostic; prior installation and saves still usable; no new import marked successful |
+| 3 | Exercise installation verification and vanilla main menu | Record verifier result and exact release. Block all gameplay rows if verification fails |
+| 4 | Create a character and small world; move, aim and use an item simultaneously, mine, place blocks, fight, craft, equip, interact with NPCs and use the map | Visible world interaction, correct lighting and audible effects/music |
+| 5 | Save, exit, reload, background and foreground, restart the app and reload again | Same character, inventory, placed landmark and world state |
+| 6 | Test movement, aiming, hotbar, inventory, jump, heal, mana, grapple, mount, map, quick buff and mod-specific input. Switch touch, keyboard/mouse and controller as available. | Note missing actions, touch conflicts and latency |
+| 7 | Increment through content-only, simple recipes, UI, world generation, prepared and native hook test mods, then Magic Storage | Record a visible in-game result for each mod and verify hook removal where applicable |
+| 8 | Enable matching Calamity and its required music dependency; create a new world | Verify biome generation, recipes, enemies, projectiles, interfaces, music and persistence |
+| 9 | Early, middle and later encounters on owned test worlds; then uninterrupted play | Captures, frame-time distribution, memory, thermal status, session length, failures and reload results |
+| 10 | Repeat with larger worlds as memory allows | Record world size, loading time, peak footprint, frame pacing and failures separately |
+
+Do not send game files or credentials with reports. Device rows remain open until evidence is collected.

@@ -1,0 +1,22 @@
+# Building and installing an iPad qualification candidate
+
+**Without a Mac.** Open the fork's Actions tab, select **Build iOS qualification IPA**, choose the qualification branch and an available macOS runner. Keep the compile references enabled. Leave publication off for qualification. Download the versioned IPA artifact from the successful run and extract the outer Actions ZIP in Files. The IPA itself stays intact.
+
+**On the iPad.** Back up existing worlds and characters before testing. In LiveContainer, create or select a dedicated guest container, tap the add/import control and select the candidate IPA. Launch it and record the OS and LiveContainer versions. The guest's iOS JIT sheet contains **Run Complete System Test**; save the resulting JSON using the share sheet. Each report also lives in the guest's Documents/Diagnostics directory.
+
+Use LiveContainer's documented JIT support for your OS and signing setup. A separate supported developer attachment may be necessary for the running guest. Start a fresh guest process after changing runtime mode. If JIT is unavailable, run in interpreter mode and retain that result as its own qualification. A device reporting the debug flag needs an execution test as well. [LiveContainer installation and JIT documentation](https://github.com/LiveContainer/LiveContainer#usage)
+
+**Game files.** From Games, select the Terraria Content import for your purchased edition and choose the complete owned Content folder, a resource ZIP, or a compatible GOG resource installer. The native diagnostics sheet also has an import button. Use the official tML GitHub release downloader or import the complete official release ZIP. Use Files import for trusted .tmod packages. Preserve originals. Desktop Content validation does not authorize a release or certify a playable session. See [COMPATIBILITY.md](COMPATIBILITY.md) and [TEST_MATRIX.md](TEST_MATRIX.md).
+
+**Linux qualification.** Check out the repository with recursive submodules. Use CMake 3.31.6, a C++20 compiler, zlib development headers, .NET SDK from global.json and Node 22 with npm.
+
+```sh
+cmake -S ios/qualification -B build/portable -DCMAKE_BUILD_TYPE=Release
+cmake --build build/portable --parallel 4
+ctest --test-dir build/portable --output-on-failure
+dotnet run --project managed/MobileLauncher.Ios.Tests -c Release
+npm --prefix ui/launcher ci
+npm --prefix ui/launcher run build
+```
+
+**Apple build.** The converter-only workflow runs synthetic fixtures on macOS and checks the linked iOS library with lipo, vtool, nm and otool. On a Mac run `bash ios/scripts/qualify-converter.sh`. The IPA workflow builds the React UI, installs compile references, builds the app and verifies its final archive, architectures, load commands and signature. Full build commands are in [.github/workflows/ios-build.yml](.github/workflows/ios-build.yml). The ad-hoc signature and declared entitlements are build evidence; the guest's effective signing and permissions require device verification.

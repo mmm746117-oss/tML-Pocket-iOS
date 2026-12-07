@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(sys.argv[1]) as ipa:
     need(ipa.testzip() is None, "IPA CRC error")
     # ditto preserves the executable permission and signature files for codesign.
     subprocess.run(["ditto", "-x", "-k", sys.argv[1], tmp], check=True)
-    apps = list((Path(tmp) / "Payload").glob("*.app"))
+    apps = list((Path(tmp).resolve() / "Payload").glob("*.app"))
     need(len(apps) == 1, "Expected one app")
     app, = apps
     info = plistlib.loads((app / "Info.plist").read_bytes())

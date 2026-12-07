@@ -116,8 +116,8 @@ export function NativeGamesPage() {
         openDialog({
           title: 'Terraria mobile on iOS',
           description: 'Installed App Store apps cannot be scanned. Native mobile asset conversion is not implemented.',
-          body: <p>Only import a ZIP containing already converted, legally obtained desktop-compatible Content/Images XNB resources. Raw mobile packages are not supported. Use the iOS JIT diagnostics sheet to test the runtime without game files.</p>,
-          actions: <Button disabled={nativeState?.busy} onClick={importConvertedMobileContent}>Import converted Content ZIP</Button>,
+          body: <p>Choose the Content folder or ZIP from a legally obtained desktop copy or a compatible conversion. The launcher checks the resource inventory before replacing your installation. Open iOS JIT and run Complete System Test to check this device.</p>,
+          actions: <Button disabled={nativeState?.busy} onClick={importConvertedMobileContent}>Import Content folder or ZIP</Button>,
         });
         return;
       }
@@ -224,7 +224,7 @@ export function NativeGamesPage() {
                     {source === 'android' && isIos ? (
                       <>
                         <Button className="edition-action" disabled={disabled} onClick={importConvertedMobileContent}>
-                          <EditionIcon name="folder" />Import converted Content ZIP
+                          <EditionIcon name="folder" />Import Content folder or ZIP
                         </Button>
                         <small className="edition-hint" role="status">iOS: installed-app scanning and mobile conversion unavailable.</small>
                       </>

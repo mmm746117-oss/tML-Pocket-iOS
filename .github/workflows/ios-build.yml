@@ -29,7 +29,31 @@ concurrency:
   group: ipa-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.paths.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: paths
+        env:
+          FROM: ${{ github.event.before }}
+          TO: ${{ github.event.pull_request.head.sha }}
+        run: |
+          build=true
+          if [[ -n "$FROM" && -n "$TO" ]] && git cat-file -e "$FROM^{commit}" 2>/dev/null; then
+            if git diff --quiet "$FROM" "$TO" -- ios managed ui/launcher external .gitmodules global.json .github/workflows android/native/mobile-terraria; then
+              build=false
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
   portable:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     uses: ./.github/workflows/ios-portable.yml
   build-ios-ipa:
     needs: portable
@@ -98,6 +122,10 @@ jobs:
             rm -rf "${TMP_REF}"
             echo "Staged $(ls build/game-references/*.dll | wc -l | tr -d ' ') reference DLLs."
           fi
+
+      - name: Verify release preparation and original installation verifier
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.fetch_tml_references != false }}
+        run: dotnet run --project managed/MobileLauncher.Ios.Tests -c Release -- --release-assembly build/game-references/tModLoader.dll
 
       - name: Build unsigned iOS IPA
         env:

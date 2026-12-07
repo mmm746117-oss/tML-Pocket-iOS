@@ -61,7 +61,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
     private let jitBadge = UILabel()
     private let infoLabel = UILabel()
     private let modeControl = UISegmentedControl(items: ["Auto (JIT)", "RyuJIT", "No-JIT"])
-    private let wxControl = UISegmentedControl(items: ["W^X: RWX (0)", "W^X: Dual-Map (1)"])
     private let runtimeLockHint = UILabel()
     private let perfControl = UISegmentedControl(items: ["Perf: Auto", "Perf: Low-RAM", "Perf: Off"])
     private let scaleControl = UISegmentedControl(items: ["Scale: 100%", "Scale: 80%", "Scale: 65%"])
@@ -156,7 +155,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         infoLabel.textColor = .secondaryLabel
 
         modeControl.selectedSegmentIndex = 0
-        wxControl.selectedSegmentIndex = 0
 
         let availBytes = tml_ios_available_memory_bytes()
         let constrainedRam = availBytes > 0 && availBytes < UInt64(2500) * 1024 * 1024
@@ -172,7 +170,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
             jitBadge,
             infoLabel,
             modeControl,
-            wxControl,
             runtimeLockHint,
             perfControl,
             scaleControl
@@ -295,9 +292,8 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         }
 
         modeControl.isEnabled = !coreClrReady && !busy
-        wxControl.isEnabled = !coreClrReady && !busy
         runtimeLockHint.isHidden = !coreClrReady
-        runtimeLockHint.text = "CoreCLR is already initialized for this session; restart app to change JIT/W^X mode."
+        runtimeLockHint.text = "CoreCLR is already initialized for this session; restart app to change runtime mode."
 
         let availBytes = tml_ios_available_memory_bytes()
         let physBytes = tml_ios_physical_memory_bytes()
@@ -348,7 +344,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
     private func syncControlsFromState() {
         let prefs = sharedState.readPreferences()
         let runtimeMode = (prefs["iosRuntimeMode"] as? String) ?? "auto"
-        let wx = (prefs["iosWxMode"] as? Int) ?? 0
         let scale = (prefs["renderResolutionPercent"] as? Int) ?? 100
         let perfPreset = (prefs["iosPerfPreset"] as? String) ?? "recommended"
         let patches = sharedState.enabledPatchIds()
@@ -358,7 +353,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         case "interpreter": modeControl.selectedSegmentIndex = 2
         default: modeControl.selectedSegmentIndex = 0
         }
-        wxControl.selectedSegmentIndex = (wx == 0) ? 0 : 1
         if !patches.contains("mobile-perf") {
             perfControl.selectedSegmentIndex = 2
         } else if perfPreset == "low-end" {
@@ -386,7 +380,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         case 2: runtimeMode = "interpreter"
         default: runtimeMode = "auto"
         }
-        let wxMode = wxControl.selectedSegmentIndex == 0 ? 0 : 1
         let scalePercents = [100, 80, 65]
         let scalePct = scalePercents[min(max(0, scaleControl.selectedSegmentIndex), scalePercents.count - 1)]
 
@@ -410,7 +403,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
 
         sharedState.updatePreferences([
             "iosRuntimeMode": runtimeMode,
-            "iosWxMode": wxMode,
             "renderResolutionPercent": scalePct,
             "iosPerfPreset": perfPreset,
             "managedMemoryMode": memMode,
@@ -450,7 +442,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         launchButton.isEnabled = false
 
         updateStartupOverlay(title: "Checking resources", detail: ContentInventory.profile, progress: -1)
-        ContentInventory.beforeLaunch(contentDir) { [weak self] error in
+        ContentInventory.beforeLaunch(contentDir, checkMods: sharedState.checkEnabledModDependencies) { [weak self] error in
             guard let self = self else { return }
             if let error = error {
                 self.hideStartupOverlay()
@@ -538,7 +530,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            defer { self.sharedState.cleanupTempFiles(urls) }
+            defer { if kind != .terrariaContent { self.sharedState.cleanupTempFiles(urls) } }
             do {
                 try self.sharedState.importLocalFiles(kind: importKind, urls: [url]) { msg, pct in
                     DispatchQueue.main.async {

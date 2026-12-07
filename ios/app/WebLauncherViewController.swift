@@ -560,9 +560,10 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         case "launch":
             handleLaunchRequest(id: id)
 
-        case "files.permission", "storage.openFolder":
-            openNativeTools()
+        case "files.permission":
             replyOk(id, data: true)
+        case "storage.openFolder":
+            replyErr(id, message: "Open Files and select the tML Pocket guest Documents folder.")
 
         case "controls.read":
             replyOk(id, data: state.readMobileControls())
@@ -593,18 +594,21 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             }
             replyOk(id, data: true)
 
-        case "backups.list", "textures.list":
-            replyOk(id, data: [[String: Any]]())
+        case "backups.list":
+            replyErr(id, message: "Save backup management is unavailable in this build. Copy Players and Worlds in Files.")
+        case "textures.list":
+            replyErr(id, message: "Resource pack listing is unavailable in this build.")
 
         case "system.childProcessLimit":
-            replyOk(id, data: "unrestricted")
+            replyOk(id, data: "unsupported")
 
         case "system.memoryInfo":
             replyOk(id, data: state.systemMemoryInfo())
 
-        case "wallpaper.material", "wallpaper.play", "wallpaper.stop",
-             "controls.editor", "crashReport.ready", "crashReport.dismiss",
-             "crashReport.copy", "finish", "versions.select":
+        case "crashReport.copy":
+            UIPasteboard.general.string = state.fullDiagnosticReport()
+            replyOk(id, data: true)
+        case "crashReport.ready", "crashReport.dismiss":
             replyOk(id, data: true)
 
         default:
@@ -613,6 +617,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
     }
 
     private func runImport(kind: String, urls: [URL], requestId: String, cleanupTempCopies: Bool = false) {
+        guard !state.busy && !launching else { replyErr(requestId, message: "An operation is already running"); return }
         state.busy = true
         state.operation = "import"
         state.statusMessage = "Importing \(kind)..."
@@ -686,7 +691,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             replyOk(reqId, data: false)
             return
         }
-        runImport(kind: kind, urls: urls, requestId: reqId, cleanupTempCopies: true)
+        runImport(kind: kind, urls: urls, requestId: reqId, cleanupTempCopies: !kind.hasPrefix("terraria"))
     }
 
     private func handleLaunchRequest(id: String) {
@@ -705,7 +710,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
 
         launching = true
         updateStartupOverlay(title: "Checking resources", detail: ContentInventory.profile, progress: -1)
-        ContentInventory.beforeLaunch(contentDir) { [weak self] error in
+        ContentInventory.beforeLaunch(contentDir, checkMods: state.checkEnabledModDependencies) { [weak self] error in
             guard let self = self else { return }
             if let error = error {
                 self.launching = false

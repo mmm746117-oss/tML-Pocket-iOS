@@ -28,3 +28,9 @@ Qualification runs #2 and #3 failed before runner acquisition; GitHub reported h
 ## CI run #4 — legacy CMake dependency
 
 The Intel runner started successfully; CMake configuration failed at libvorbis's legacy minimum CMake policy. Qualification CI now pins CMake 3.31.6 in an isolated Python environment for both the host and iOS builds. No dependency source or target architecture changes. This addresses the observed configuration error; subsequent compilation and device compatibility remain unverified.
+
+## Qualification branch — December 8, 2026
+
+The 5a65ee0 build linked both the macOS and iOS converter. The host test passed and the job failed at the argument order for lipo. All four earlier jobs without steps reported runner acquisition failure in their check annotations; converter run #4 reached the source configure step and failed on legacy Vorbis CMake compatibility.
+
+[Apple converter run #6](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47892885681) passed on the Intel runner after correcting the inspection command. It checked iOS arm64, Mach-O platform, symbol and dependency paths. The Linux build, managed host, Cecil tests and React production build also passed locally. Recursive submodule initialization, including MojoShader, succeeded. See [IMPLEMENTATION_MASTER.md](IMPLEMENTATION_MASTER.md) for device and ownership gates and [BUILD_GUIDE.md](BUILD_GUIDE.md) for the candidate workflow.

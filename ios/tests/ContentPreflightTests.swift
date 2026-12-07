@@ -55,11 +55,16 @@ struct ContentPreflightTests {
             fatalError("Cancellation ignored")
         } catch ZipExtractor.ZipError.cancelled { print("PASS: cancellation") }
         let mod = root.appendingPathComponent("fixture.tmod")
-        let body = Data([4]) + Data("Demo".utf8) + Data([3]) + Data("1.0".utf8)
+        let info = Data([13]) + Data("modReferences".utf8) + Data([5]) + Data("Music".utf8) + Data([0, 0])
+        var body = Data([4]) + Data("Demo".utf8) + Data([3]) + Data("1.0".utf8)
+        body.append(contentsOf: [1, 0, 0, 0, 4])
+        body.append(Data("Info".utf8))
+        for _ in 0..<2 { body.append(contentsOf: [UInt8(info.count), 0, 0, 0]) }
+        body.append(info)
         let header = Data("TMOD".utf8) + Data([3]) + Data("1.4".utf8) + Data(repeating: 0, count: 276)
         try (header + Data([UInt8(body.count), 0, 0, 0]) + body).write(to: mod)
         let metadata = try TmodHeader(mod)
-        precondition(metadata.name == "Demo" && metadata.version == "1.0" && metadata.loaderVersion == "1.4")
+        precondition(metadata.name == "Demo" && metadata.version == "1.0" && metadata.loaderVersion == "1.4" && metadata.dependencies == ["Music"])
         print("PASS: modern tmod header, content resource filter and ZIP round trip")
 
     }

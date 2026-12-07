@@ -17,6 +17,12 @@ else
     echo "[iOS Runtime] Using cached ${NUPKG}"
 fi
 
+if [[ "${RUNTIME_VERSION}" == "11.0.0" ]]; then
+    expected='VCxVSAjX4xgj1AznhxTV2hKelQT89yOEbS53O5CehxtnX6ZM0ZWm4Qq6AdUvXU47Nub502fOXeBSY+N0L3C+ig=='
+    actual="$(openssl dgst -sha512 -binary "${NUPKG}" | openssl base64 -A)"
+    [[ "${actual}" == "${expected}" ]] || { echo "NuGet runtime SHA512 mismatch" >&2; exit 1; }
+fi
+echo "NuGet interpreter ${RUNTIME_VERSION}" > "${OUT_DIR}/runtime-source.txt"
 TMP_EXTRACT="$(mktemp -d)"
 trap 'rm -rf "${TMP_EXTRACT}"' EXIT
 
@@ -73,6 +79,7 @@ if [[ -f "${JIT_OVERLAY_TAR}" ]]; then
         cp -f "${OVERLAY_TMP}/bcl/"*.dll "${OUT_DIR}/bcl/"
     fi
     rm -rf "${OVERLAY_TMP}"
+    echo "JIT overlay ${RUNTIME_VERSION}" > "${OUT_DIR}/runtime-source.txt"
     echo "[iOS Runtime] Applied RyuJIT + Interpreter CoreCLR overlay from ${JIT_OVERLAY_TAR}."
 fi
 

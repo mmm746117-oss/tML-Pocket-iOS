@@ -1,0 +1,16 @@
+# Version evidence
+
+| Component | Qualification input | Status |
+| --- | --- | --- |
+| Terraria | Desktop 1.4.4.9 | Candidate associated with the selected 1.4.4 tML source; owned reference assets still needed |
+| tModLoader | v2025.12.3.0, upstream release target 1.4.4 | Compile reference, local managed builds; game launch unverified |
+| CoreCLR | ios-arm64 runtime pack 11.0.0, optional pinned matching JIT overlay | Execution-mode and device behavior require the exported report |
+| Calamity | Public 1.4.4 source build.txt declares 2.2.2 and modReferences = CalamityModMusic | Metadata only; install mutually compatible .tmod artifacts and test together |
+| Raw mobile conversion | Android parser handles UnityFS v7/v8 and serialized v22 in its supported layout | No qualified iOS resource profile |
+| Desktop preflight | pocket-desktop-inventory-v1, generated from the existing conversion metadata | 14,263 paths including images, sounds, fonts and three XACT files. Checks signatures and declared XNB lengths. Full decoding, target-specific effects, version/provenance and ownership remain distinct checks. |
+
+The Android README pairs 1.4.4.9 assets with tML 2026.09.3.1. The latter release targets the 1.4.5 line and its verifier identifies Terraria 1.4.5.8. Use the 1.4.4 candidate above for the initial Calamity qualification. No Calamity build is certified playable on iPad.
+
+[Selected release](https://github.com/tModLoader/tModLoader/releases/tag/v2025.12.3.0) · [Selected verifier](https://github.com/tModLoader/tModLoader/blob/v2025.12.3.0/patches/tModLoader/Terraria/ModLoader/Engine/InstallVerifier.cs) · [Later verifier](https://github.com/tModLoader/tModLoader/blob/v2026.09.3.1/patches/tModLoader/Terraria/ModLoader/Engine/InstallVerifier.cs) · [Calamity declaration](https://github.com/CalamityTeam/CalamityModPublic/blob/1.4.4/build.txt)
+
+For a legally exported resource-only folder, run `python3 ios/scripts/inspect-resource-folder.py FOLDER --platform ios --version VERSION` on Linux, Windows or macOS. The JSON contains recognized file-type counts, stream sizes and bounded UnityFS headers without asset bytes or source paths. Supply the reported game version from the owned game. Asset container version, product version, source platform and texture compatibility are distinct. An unknown header requires format analysis before a converter profile can be selected.

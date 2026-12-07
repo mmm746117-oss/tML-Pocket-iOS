@@ -29,6 +29,32 @@ public static class IosSelfTest
             $"InterpMode={Environment.GetEnvironmentVariable("DOTNET_InterpMode") ?? "<default>"} " +
             $"NoJitMode={(noJit ? "ON" : "OFF")}");
 
+        if (noJit || !jit || !RuntimeFeature.IsDynamicCodeCompiled)
+        {
+            Record("Managed JIT delegate execution", noJit ? "SKIPPED" : "UNSUPPORTED");
+        }
+        else
+        {
+            try
+            {
+                var method = new System.Reflection.Emit.DynamicMethod("QualificationAddOne", typeof(int), new[] { typeof(int) });
+                var il = method.GetILGenerator();
+                il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+                il.Emit(System.Reflection.Emit.OpCodes.Ldc_I4_1);
+                il.Emit(System.Reflection.Emit.OpCodes.Add);
+                il.Emit(System.Reflection.Emit.OpCodes.Ret);
+                var fn = method.CreateDelegate<Func<int, int>>();
+                if (fn(41) != 42) throw new InvalidOperationException("Unexpected delegate result");
+                Record("Managed JIT delegate execution", "PASS");
+            }
+            catch (Exception ex)
+            {
+                failures++;
+                Record("Managed JIT delegate execution", "FAIL");
+                Console.Error.WriteLine($"[FAIL] JIT delegate: {ex.GetType().Name}");
+            }
+        }
+
         // 2. Native C Bridge
         try
         {

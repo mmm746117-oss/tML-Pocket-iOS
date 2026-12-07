@@ -204,7 +204,7 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
         unsetenv("TML_IOS_NOJIT");
     }
     if (getenv("DOTNET_EnableWriteXorExecute") == nullptr) {
-        setenv("DOTNET_EnableWriteXorExecute", interp_mode == 0 ? "0" : "1", 1);
+        setenv("DOTNET_EnableWriteXorExecute", "1", 1);
     }
     setenv("DOTNET_Thread_DefaultStackSize", "800000", 1); // 8 MiB for WorldGen / modded stacks
 

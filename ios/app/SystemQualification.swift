@@ -64,6 +64,7 @@ enum SystemQualification {
             "seconds": -start.timeIntervalSinceNow, "hardware": model, "os": UIDevice.current.systemVersion,
             "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") ?? "unknown",
             "commit": Bundle.main.object(forInfoDictionaryKey: "TMLCommit") ?? "unknown",
+            "runtimeSource": (try? String(contentsOf: Bundle.main.bundleURL.appendingPathComponent("runtime/runtime-source.txt"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) ?? "unknown",
             "runtime": runtime, "tmlVersion": state.installedTmlVersion() ?? "missing",
             "inventoryProfileTested": ContentInventory.profile, "jitDebugFlag": tml_ios_is_jit_enabled() != 0,
             "requestedInterpMode": mode, "physicalMemoryBytes": tml_ios_physical_memory_bytes(),

@@ -96,9 +96,10 @@ extension ContentInventory {
         }
     }
 
-    static func beforeLaunch(_ content: URL, completion: @escaping (Error?) -> Void) {
+    static func beforeLaunch(_ content: URL, checkMods: @escaping () throws -> Void, completion: @escaping (Error?) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
+                try checkMods()
                 try validate(at: content, paths: bundledPaths())
                 DispatchQueue.main.async { completion(nil) }
             } catch {

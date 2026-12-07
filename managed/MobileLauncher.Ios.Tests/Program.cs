@@ -13,6 +13,12 @@ try
 {
     TestManagedHookSlotBasics();
     TestCecilPatcherEndToEnd(tempRoot);
+    if (args.Length != 0)
+    {
+        if (args.Length != 2 || args[0] != "--release-assembly")
+            throw new ArgumentException("Expected --release-assembly PATH");
+        TestReleasePreparation(args[1], tempRoot);
+    }
     Console.WriteLine("ALL iOS NO-JIT TESTS PASSED.");
     return 0;
 }
@@ -36,6 +42,27 @@ static void Assert(bool condition, string message)
     {
         throw new InvalidOperationException("ASSERT FAILED: " + message);
     }
+}
+
+static void TestReleasePreparation(string source, string tempRoot)
+{
+    static string[] VerifierInstructions(string path)
+    {
+        using var module = ModuleDefinition.ReadModule(path);
+        var verifier = module.GetType("Terraria.ModLoader.Engine.InstallVerifier")
+            ?? throw new InvalidDataException("Release has no recognized installation verifier");
+        return verifier.Methods.Where(m => m.HasBody)
+            .SelectMany(m => m.Body.Instructions.Select(i => $"{m.FullName} {i}")).ToArray();
+    }
+
+    var cache = Path.Combine(tempRoot, "release-cache");
+    var prepared = IosNoJitPatcher.PrepareCachedAssemblies(source, cache, AppContext.BaseDirectory);
+    Assert(prepared.AppliedPatches > 0 && !prepared.CacheHit, "Expected a freshly prepared release");
+    Assert(VerifierInstructions(source).SequenceEqual(VerifierInstructions(prepared.PatchedTmlPath)),
+        "Installation verifier changed during release preparation");
+    var repeat = IosNoJitPatcher.PrepareCachedAssemblies(source, cache, AppContext.BaseDirectory);
+    Assert(repeat.CacheHit, "Prepared release must be reused on the second launch");
+    Console.WriteLine($"[PASS] Official release prepared, verifier retained, cache reused ({prepared.AppliedPatches} patches)");
 }
 
 static void TestManagedHookSlotBasics()
