@@ -24,3 +24,7 @@ Run the workflow **Qualify Apple Mobile Converter**, or on a Mac run `bash ios/s
 ## CI runner incident — December 8, 2026
 
 Qualification runs #2 and #3 failed before runner acquisition; GitHub reported hosted macOS ARM64 capacity constraints. The qualification workflow now defaults to macos-15-intel, with alternate Intel/ARM64 labels selectable on manual dispatch. The script still cross-compiles for iOS arm64 and checks Mach-O architecture and platform. Intel host smoke tests do not replace physical iOS execution. No source compilation outcome has yet been established.
+
+## CI run #4 — legacy CMake dependency
+
+The Intel runner started successfully; CMake configuration failed at libvorbis's legacy minimum CMake policy. Qualification CI now pins CMake 3.31.6 in an isolated Python environment for both the host and iOS builds. No dependency source or target architecture changes. This addresses the observed configuration error; subsequent compilation and device compatibility remain unverified.

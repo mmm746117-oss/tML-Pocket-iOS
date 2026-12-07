@@ -25,5 +25,12 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - name: Install pinned CMake for legacy native dependencies
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tml-cmake"
+          "$RUNNER_TEMP/tml-cmake/bin/python" -m pip install --disable-pip-version-check "cmake==3.31.6"
+          "$RUNNER_TEMP/tml-cmake/bin/cmake" --version
+          echo "$RUNNER_TEMP/tml-cmake/bin" >> "$GITHUB_PATH"
       - name: Compile and run macOS synthetic checks; cross-link arm64 iOS
         run: bash ios/scripts/qualify-converter.sh
