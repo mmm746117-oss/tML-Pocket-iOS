@@ -11,3 +11,4 @@
 | Runner never acquired | Inspect the Actions check annotation. Retry on a listed alternative host when available. Source edits do not resolve capacity incidents. |
 | Files picker does not appear in LiveContainer | Review the guest's Fix File Picker setting in LiveContainer and retry. |
 | A test or launcher stops advancing | After restarting the guest, use the diagnostics sheet's Share Logs or copy the partial JSON and runtime checkpoint logs from Documents/Diagnostics. A watchdog report may identify a blocked phase. |
+| Build 10 stops at `coreclr-initialize` | Use the updated candidate in a fresh LiveContainer process. Select No-JIT, run the system tests, and retain the current `qualification-runtime.log` if it stalls. The return checkpoint distinguishes a managed failure from a cold-start failure. |

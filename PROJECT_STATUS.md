@@ -66,3 +66,9 @@ Added a private, local Python utility that uses the installed innoextract CLI to
 - GitHub artifact ZIP SHA-256 `7669fd142325ec163806c70b7bf4334c2c38a59115375000fccdcc81565c869a`. Artifact expiry 06:43 on December 23, 2026 in Manila.
 - IPA run 9 was superseded during the Apple stage when review found SDL registered the CoreCLR worker as the main thread. Build 10 places SDL registration on the UIKit thread and keeps managed qualification on a worker.
 - Next evidence is a device Run All Tests JSON report or the preserved checkpoint log if startup stalls. Game content is optional for that qualification. No raw iOS installation, vanilla world or Calamity play has passed on device.
+
+## Build 10 iPad startup evidence
+
+The submitted diagnostics from an iPad on iPadOS 26.6 end at the native `coreclr-initialize` checkpoint. The current attempt has no recorded CoreCLR return or managed-host entry. The appended managed log includes interpreter sessions from an unspecified earlier time. The process's `CS_DEBUGGED` flag was set when the report was exported. That does not identify the startup attempt's selected mode.
+
+The next candidate restores cold CoreCLR startup to the UIKit thread. The metadata and managed-only probes stay on a worker, while SDL and Metal stay on UIKit. It adds a separate native startup result, requested and effective interpreter modes, debug flag at preparation, CoreLib lookup stages and native return status. The root cause inside the runtime and the effect of the thread change still require device confirmation.

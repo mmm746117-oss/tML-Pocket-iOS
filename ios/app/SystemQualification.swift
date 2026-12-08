@@ -132,6 +132,22 @@ enum SystemQualification {
                 let headlessFile = "qualification-headless.json"
                 let graphicsFile = "qualification-graphics.json"
                 for name in [headlessFile, graphicsFile] { try? fm.removeItem(at: state.cacheDir.appendingPathComponent(name)) }
+                try stage("CoreCLR native startup")
+                let bootStarted = ProcessInfo.processInfo.systemUptime
+                let bootRC = DispatchQueue.main.sync {
+                    tml_ios_prepare_runtime(bundle.bundlePath, state.docsDir.path, state.cacheDir.path, mode, 1)
+                }
+                rows.append(["name": "CoreCLR native startup", "status": bootRC == 0 ? "PASS" : "FAIL",
+                             "exitCode": bootRC, "milliseconds": (ProcessInfo.processInfo.systemUptime - bootStarted) * 1000])
+                if bootRC != 0 {
+                    rows.append(["name": "Managed, graphics, and audio probes", "status": "SKIPPED",
+                                 "reason": String(cString: tml_ios_last_error())])
+                    watchdog.cancel()
+                    let report = try finish()
+                    DispatchQueue.main.async { completion(.success(report)) }
+                    return
+                }
+
                 try stage("CoreCLR and managed probes")
                 let (rc, elapsed) = runtimeProbe(graphics: 0)
                 if !result(headlessFile, name: "CoreCLR and managed probes", rc: rc, seconds: elapsed) {

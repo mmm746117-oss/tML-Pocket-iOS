@@ -282,11 +282,11 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         let jit = tml_ios_is_jit_enabled() != 0
         let coreClrReady = tml_ios_is_coreclr_initialized() != 0
         if jit {
-            jitBadge.text = "JIT: ACTIVE (CS_DEBUGGED)"
+            jitBadge.text = "Debugger attached (CS_DEBUGGED)"
             jitBadge.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.2)
             jitBadge.textColor = .systemGreen
         } else {
-            jitBadge.text = "JIT: INACTIVE — attach StikDebug / StikJIT"
+            jitBadge.text = "Process debug flag is clear"
             jitBadge.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.2)
             jitBadge.textColor = .systemOrange
         }

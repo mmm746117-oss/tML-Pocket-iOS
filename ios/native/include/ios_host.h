@@ -43,7 +43,9 @@ int tml_ios_run_selftest(
 
 void tml_ios_runtime_checkpoint(const char* stage);
 
-int tml_ios_prepare_runtime(const char* app_bundle_dir, const char* docs_dir, const char* cache_dir, int interp_mode);
+// Cold startup runs on the UIKit thread. Use qualification=1 for the system-test log.
+int tml_ios_prepare_runtime(
+    const char* app_bundle_dir, const char* docs_dir, const char* cache_dir, int interp_mode, int qualification);
 
 int tml_ios_launch_game(
     const char* app_bundle_dir,

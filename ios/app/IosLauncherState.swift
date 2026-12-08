@@ -76,11 +76,12 @@ final class IosLauncherState {
     }
 
     func prepareRuntime(mode: Int32, completion: @escaping (String?) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let rc = tml_ios_prepare_runtime(Bundle.main.bundlePath, self.docsDir.path, self.cacheDir.path, mode)
+        // Give UIKit a frame to display the startup label before entering the native host.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            let rc = tml_ios_prepare_runtime(Bundle.main.bundlePath, self.docsDir.path, self.cacheDir.path, mode, 0)
             let error = String(cString: tml_ios_last_error())
             let message = rc == 0 ? nil : error.isEmpty ? "CoreCLR initialization failed (\(rc)). See Diagnostics." : error
-            DispatchQueue.main.async { completion(message) }
+            completion(message)
         }
     }
 
@@ -104,16 +105,16 @@ final class IosLauncherState {
 
     func fullDiagnosticReport() -> String {
         let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "?"
-        let jit = tml_ios_is_jit_enabled() != 0 ? "ACTIVE (CS_DEBUGGED)" : "INACTIVE"
+        let debugged = tml_ios_is_jit_enabled() != 0 ? "set" : "clear"
         let availGB = Double(tml_ios_available_memory_bytes()) / (1024.0 * 1024.0 * 1024.0)
         let physGB = Double(tml_ios_physical_memory_bytes()) / (1024.0 * 1024.0 * 1024.0)
         let usedMB = Double(tml_pocket_bridge_recent_process_pss_kib()) / 1024.0
         var out = String(
-            format: "Device: %@ (iOS %@)\nBuild: #%@\nJIT: %@\nRAM: %.2f GB avail / %.2f GB phys (App: %.0f MB)\n\n--- LAUNCHER LOG ---\n",
+            format: "Device: %@ (iOS %@)\nBuild: #%@\nProcess debug flag (CS_DEBUGGED): %@\nRAM: %.2f GB avail / %.2f GB phys (App: %.0f MB)\n\n--- LAUNCHER LOG ---\n",
             UIDevice.current.model,
             UIDevice.current.systemVersion,
             build,
-            jit,
+            debugged,
             availGB,
             physGB,
             usedMB
@@ -121,7 +122,7 @@ final class IosLauncherState {
         out += currentLogLines().joined(separator: "\n")
         let runtimeLog = userdataDir.appendingPathComponent("dotnet-runtime.log")
         if let fileText = try? String(contentsOf: runtimeLog, encoding: .utf8), !fileText.isEmpty {
-            out += "\n\n--- dotnet-runtime.log (tail) ---\n" + String(fileText.suffix(12000))
+            out += "\n\n--- dotnet-runtime.log (previous and current sessions) ---\n" + String(fileText.suffix(12000))
         }
         for name in ["qualification-runtime.log", "launch-runtime.log"] {
             let path = docsDir.appendingPathComponent("Diagnostics").appendingPathComponent(name)

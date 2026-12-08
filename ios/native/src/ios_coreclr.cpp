@@ -103,6 +103,7 @@ void begin_checkpoints(const char* docs_dir, const char* name, bool reset) {
 
 void coreclr_error_writer(const char* message) {
     if (message && *message) {
+        checkpoint("coreclr-error-writer");
         tml_pocket_managed_log(6, (std::string("[CoreCLR] ") + message).c_str());
     }
 }
@@ -121,11 +122,13 @@ size_t host_get_runtime_property(
     }
     const auto* dir = static_cast<const std::string*>(contract_context);
     if (value_buffer == nullptr) {
+        checkpoint("corelib-directory-size-query");
         tml_pocket_managed_log(4, (std::string("[iOS CoreCLR] Contract queried SYSTEM_CORELIB_DIRECTORY -> ") + *dir).c_str());
     }
     size_t needed = dir->size() + 1;
     if (value_buffer != nullptr && value_buffer_size >= needed) {
         std::memcpy(value_buffer, dir->c_str(), needed);
+        checkpoint("corelib-directory-returned");
         tml_pocket_managed_log(4, (std::string("[iOS CoreCLR] Contract returned SYSTEM_CORELIB_DIRECTORY -> ") + *dir).c_str());
     }
     return needed;
@@ -218,6 +221,14 @@ bool use_cecil_patcher(int interp_mode) {
 bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mode) {
     if (g_host_handle != nullptr && g_execute_assembly != nullptr) {
         return true;
+    }
+    if (!pthread_main_np()) {
+        set_error("Cold CoreCLR startup requires the UIKit thread. Prepare the runtime first.");
+        return false;
+    }
+    if (g_initialization_attempted) {
+        set_error("CoreCLR initialization already failed in this process. Restart the guest.");
+        return false;
     }
 
     std::string frameworks_dir = app_bundle_dir + "/Frameworks";
@@ -341,12 +352,8 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
                                ", corelib_exists=" + std::to_string(corelib_exists ? 1 : 0) +
                                ", err_writer=" + std::to_string(set_err_writer ? 1 : 0) + ")").c_str());
 
-    if (g_initialization_attempted) {
-        set_error("CoreCLR initialization already failed in this process. Restart the guest.");
-        return false;
-    }
     g_initialization_attempted = true;
-    checkpoint("coreclr-initialize");
+    checkpoint("coreclr-initialize-main");
     int hr = init_fn(
         host_dll.c_str(),
         "tMLPocket",
@@ -356,6 +363,10 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
         &g_host_handle,
         &g_domain_id);
 
+    char result[96];
+    std::snprintf(result, sizeof(result), "coreclr-initialize-return hr=0x%08X host=%d",
+        static_cast<unsigned>(hr), g_host_handle != nullptr ? 1 : 0);
+    checkpoint(result);
     if (hr < 0 || g_host_handle == nullptr) {
         char buf[128];
         std::snprintf(buf, sizeof(buf), "coreclr_initialize failed with HRESULT 0x%08X", static_cast<unsigned>(hr));
@@ -480,7 +491,7 @@ __attribute__((visibility("default"))) int tml_ios_run_selftest(
         return -1;
     }
 
-    begin_checkpoints(docs_dir, "qualification-runtime.log", graphics == 0);
+    begin_checkpoints(docs_dir, "qualification-runtime.log", false);
     checkpoint(graphics ? "qualification-graphics-begin" : "qualification-managed-begin");
     if (graphics) {
         if (!pthread_main_np()) {
@@ -507,18 +518,22 @@ __attribute__((visibility("default"))) int tml_ios_run_selftest(
 }
 
 __attribute__((visibility("default"))) int tml_ios_prepare_runtime(
-    const char* app_bundle_dir, const char* docs_dir, const char* cache_dir, int interp_mode) {
+    const char* app_bundle_dir, const char* docs_dir, const char* cache_dir, int interp_mode,
+    int qualification) {
     std::unique_lock lock(g_runtime_run, std::try_to_lock);
     if (!lock.owns_lock()) return -3;
     set_error("");
     if (!app_bundle_dir || !docs_dir || !cache_dir) return -1;
-    begin_checkpoints(docs_dir, "launch-runtime.log", true);
-    checkpoint("launch-runtime-prepare");
+    begin_checkpoints(docs_dir, qualification ? "qualification-runtime.log" : "launch-runtime.log", true);
     int effective_interp = resolve_effective_interp_mode(app_bundle_dir, interp_mode);
+    char mode[160];
+    std::snprintf(mode, sizeof(mode), "runtime-prepare requested=%d effective=%d debugged=%d main-thread=%d existing=%d",
+        interp_mode, effective_interp, tml_ios_is_jit_enabled(), pthread_main_np(), g_initialized_mode.load());
+    checkpoint(mode);
     if (!check_mode(effective_interp)) return -4;
     configure_common_env(app_bundle_dir, docs_dir, cache_dir, effective_interp);
     const bool initialized = ensure_coreclr_initialized(app_bundle_dir, effective_interp);
-    checkpoint(initialized ? "launch-runtime-ready" : "launch-runtime-failed");
+    checkpoint(initialized ? "runtime-prepare-ready" : "runtime-prepare-failed");
     return initialized ? 0 : -1;
 }
 
