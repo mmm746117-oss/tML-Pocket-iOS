@@ -135,7 +135,8 @@ enum SystemQualification {
                 try stage("CoreCLR native startup")
                 let bootStarted = ProcessInfo.processInfo.systemUptime
                 let bootRC = DispatchQueue.main.sync {
-                    tml_ios_prepare_runtime(bundle.bundlePath, state.docsDir.path, state.cacheDir.path, mode, 1)
+                    AppDelegate.publishNativeDisplaySize()
+                    return tml_ios_prepare_runtime(bundle.bundlePath, state.docsDir.path, state.cacheDir.path, mode, 1)
                 }
                 rows.append(["name": "CoreCLR native startup", "status": bootRC == 0 ? "PASS" : "FAIL",
                              "exitCode": bootRC, "milliseconds": (ProcessInfo.processInfo.systemUptime - bootStarted) * 1000])

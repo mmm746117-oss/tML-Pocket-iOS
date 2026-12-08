@@ -63,11 +63,17 @@ public static class IosSelfTest
             // 2. Native C Bridge
             try
             {
+                Stage("native-bridge-display");
                 long packed = BridgeGetDisplaySize();
                 int w = (int)(packed >> 32);
                 int h = (int)(packed & uint.MaxValue);
+                if (w <= 0 || h <= 0)
+                    throw new InvalidOperationException("UIKit has not published valid display dimensions.");
+                Stage("native-bridge-thermal");
                 int thermal = BridgeGetThermalPressure();
+                Stage("native-bridge-memory");
                 int pssKiB = BridgeRecentProcessPssKiB();
+                Stage("native-bridge-complete");
                 Record("Native bridge", "PASS");
                 Console.WriteLine($"[PASS] Native bridge: display={w}x{h}, thermal={thermal}, footprint={pssKiB / 1024} MiB");
             }

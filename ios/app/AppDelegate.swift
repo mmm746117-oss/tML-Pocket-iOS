@@ -32,7 +32,19 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         }
         win.makeKeyAndVisible()
         self.window = win
+        Self.publishNativeDisplaySize(win)
         return true
+    }
+
+    func applicationDidBecomeActive(_ application: UIApplication) {
+        Self.publishNativeDisplaySize(window)
+    }
+
+    static func publishNativeDisplaySize(_ window: UIWindow? = nil) {
+        let activeWindow = window ?? (UIApplication.shared.delegate as? AppDelegate)?.window
+        let screen = activeWindow?.windowScene?.screen ?? UIScreen.main
+        let pixels = screen.nativeBounds.size
+        tml_ios_set_display_size(Int32(pixels.width), Int32(pixels.height))
     }
 
     func application(

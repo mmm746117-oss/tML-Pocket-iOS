@@ -9,6 +9,7 @@
 
 #include "ios_host.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -51,6 +52,7 @@ std::deque<QueuedEvent> g_events;
 std::string g_last_polled_text;
 std::string g_clipboard_buf;
 
+std::atomic<std::int64_t> g_display_size{0};
 std::atomic<int> g_back_pressed{0};
 std::atomic<int> g_keyboard_requested{0};
 
@@ -251,25 +253,20 @@ __attribute__((visibility("default"))) int tml_pocket_bridge_set_orientation(int
     return 0;
 }
 
+__attribute__((visibility("default"))) void tml_ios_set_display_size(int32_t width, int32_t height) {
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    // Preserve the landscape-normalized size expected by AndroidDisplayResolution.
+    const auto w = std::max(width, height);
+    const auto h = std::min(width, height);
+    g_display_size.store((static_cast<int64_t>(w) << 32) | static_cast<uint32_t>(h));
+}
+
 __attribute__((visibility("default"))) std::int64_t tml_pocket_bridge_get_display_size() {
-    __block CGSize nativePixels = CGSizeZero;
-    auto query = ^{
-        UIScreen* screen = [UIScreen mainScreen];
-        CGRect bounds = screen.nativeBounds;
-        nativePixels = bounds.size;
-    };
-    if ([NSThread isMainThread]) {
-        query();
-    } else {
-        dispatch_sync(dispatch_get_main_queue(), query);
-    }
-    int32_t w = static_cast<int32_t>(nativePixels.width);
-    int32_t h = static_cast<int32_t>(nativePixels.height);
-    // Normalize to landscape (width >= height) to match AndroidDisplayResolution expectations.
-    if (h > w) {
-        std::swap(w, h);
-    }
-    return (static_cast<int64_t>(w) << 32) | static_cast<uint32_t>(h);
+    // UIKit publishes the native size before managed startup. Managed or rendering
+    // threads can read it without waiting for a UIKit thread servicing CoreCLR/SDL.
+    return g_display_size.load();
 }
 
 __attribute__((visibility("default"))) int tml_pocket_bridge_set_fullscreen(int /*fullscreen*/) {

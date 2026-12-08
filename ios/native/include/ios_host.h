@@ -26,6 +26,7 @@ int tml_pocket_bridge_set_orientation(int landscape);
 int tml_converter_synthetic_smoke(const char *scratch_path);
 
 // JIT, runtime & memory diagnostics.
+void tml_ios_set_display_size(int32_t width, int32_t height);
 int tml_ios_is_jit_enabled(void);
 int tml_ios_is_coreclr_initialized(void);
 uint64_t tml_ios_available_memory_bytes(void);

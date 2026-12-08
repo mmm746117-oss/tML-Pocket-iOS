@@ -78,6 +78,7 @@ final class IosLauncherState {
     func prepareRuntime(mode: Int32, completion: @escaping (String?) -> Void) {
         // Give UIKit a frame to display the startup label before entering the native host.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            AppDelegate.publishNativeDisplaySize()
             let rc = tml_ios_prepare_runtime(Bundle.main.bundlePath, self.docsDir.path, self.cacheDir.path, mode, 0)
             let error = String(cString: tml_ios_last_error())
             let message = rc == 0 ? nil : error.isEmpty ? "CoreCLR initialization failed (\(rc)). See Diagnostics." : error
