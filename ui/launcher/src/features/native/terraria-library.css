@@ -119,3 +119,12 @@
 :root[data-theme='dark'][data-skin='tml'] .terraria-edition[data-edition='steam'] .edition-heading + .edition-action:not(:disabled) { background-image: url('/edition-icons/palette-navy-steam.svg'); }
 :root[data-theme='dark'][data-skin='tml'] .terraria-edition[data-edition='gog'] .edition-heading + .edition-action:not(:disabled) { background-image: url('/edition-icons/palette-navy-gog.svg'); }
 :root[data-theme='dark'][data-skin='tml'] .terraria-edition[data-edition='android'] .edition-heading + .edition-action:not(:disabled) { background-image: url('/edition-icons/palette-navy-android.svg'); }
+
+/* Keep iOS controls within the visible column and prevent implicit grid rows clipping buttons. */
+.native-game-library[data-ios='true'] { grid-template-columns: minmax(0, 1fr); align-content: start; }
+.native-game-library[data-ios='true'] .library-picker { width: 100%; align-items: center; }
+.native-game-library[data-ios='true'] .library-picker .button { min-height: 44px; flex: 1; }
+.native-game-library[data-ios='true'] .terraria-edition { grid-template-rows: auto minmax(64px, auto) minmax(64px, auto); overflow: visible; }
+.native-game-library[data-ios='true'] .edition-heading { min-height: 90px; }
+.native-game-library[data-ios='true'] .edition-action { white-space: normal; overflow-wrap: anywhere; min-height: 64px; font-size: clamp(12px, 1.5vw, 18px); }
+@media (max-width: 780px) { .native-game-library[data-ios='true'] .terraria-editions { grid-template-columns: minmax(0, 1fr); overflow: visible; } }

@@ -50,6 +50,10 @@ export function useNativeActions(launcher: LauncherContextValue) {
       });
     const handleImported = (imported: unknown) => {
       if (!imported) return;
+      if (typeof imported === 'object' && 'external' in imported) {
+        notify('Files saved in Imports. Not installed; extraction or conversion is required.');
+        return;
+      }
       if (kind === 'terraria-steam' && !isIos) {
         openDialog({
           title: t('Steam 资源已导入'),

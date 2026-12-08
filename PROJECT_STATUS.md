@@ -33,3 +33,7 @@ The Intel runner started successfully; CMake configuration failed at libvorbis's
 ## External file intake
 
 The iOS Games cards accept user-selected external files (including IPA, EXE and companion BIN files) through a separate multi-select Files picker. Files are copied as data into a unique Documents/Imports directory; they are not installed or executed, and the existing desktop Content import, preflight and store ownership rules are unchanged. Native conversion and Windows installer extraction remain unimplemented. Build and device testing pending.
+
+## iOS import interaction regression follow-up
+
+Restored three-row edition cards; existing iOS import buttons now route selected files by extension. A single ZIP or supported Linux SH still enters validated desktop import; other files and multi-file batches are stored without installation. Picker requests have a longer timeout, detect an abandoned picker, and reject attempts to present over another native sheet. Success messages distinguish storage from installation. Actual iPad interaction and compilation need verification.

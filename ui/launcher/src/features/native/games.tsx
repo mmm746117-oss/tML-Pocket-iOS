@@ -32,13 +32,9 @@ export function NativeGamesPage() {
   const importConvertedMobileContent = () => {
     closeDialog(false);
     void nativeRequest('import.pick', { kind: 'terraria-mobile-content' }).then((imported) => {
-      if (imported) notify('Content imported. Format preflight passed; gameplay compatibility is not yet verified.');
-    }).catch((failure: Error) => notify(failure.message));
-  };
-  const importExternalTerraria = () => {
-    closeDialog(false);
-    void nativeRequest('import.pick', { kind: 'terraria-external' }).then((imported) => {
-      if (imported) notify('Files saved to Files → tML Pocket → Imports. Not installed: conversion and compatibility are not verified.');
+      if (imported && typeof imported === 'object' && 'external' in imported) {
+        notify('External files saved in Imports. Not installed; conversion is required.');
+      } else if (imported) notify('Content imported. Format preflight passed; gameplay compatibility is not yet verified.');
     }).catch((failure: Error) => notify(failure.message));
   };
   const [library, setLibrary] = useState<'terraria' | 'tml'>('terraria');
@@ -122,8 +118,8 @@ export function NativeGamesPage() {
         openDialog({
           title: 'Terraria mobile on iOS',
           description: 'Installed App Store apps cannot be scanned. Native mobile asset conversion is not implemented.',
-          body: <p>Only import a ZIP containing already converted, legally obtained desktop-compatible Content/Images XNB resources. External IPA files can be saved separately but cannot yet be converted or launched. Use the iOS JIT diagnostics sheet to test the runtime without game files.</p>,
-          actions: <><Button disabled={nativeState?.busy} onClick={importConvertedMobileContent}>Import converted Content ZIP</Button><Button disabled={nativeState?.busy} onClick={importExternalTerraria}>Import external IPA / files</Button></>,
+          body: <p>Choose a desktop-compatible Content ZIP or an external IPA. External packages are stored separately and are not installed until conversion is supported.</p>,
+          actions: <Button disabled={nativeState?.busy} onClick={importConvertedMobileContent}>Import IPA / Content ZIP</Button>,
         });
         return;
       }
@@ -136,7 +132,7 @@ export function NativeGamesPage() {
     }
     openDialog({
       title: t('安装 {source} 版 Terraria', { source: source === 'steam' ? 'Steam' : 'GOG' }),
-      description: t(source === 'steam' ? 'Steam ZIP' : 'GOG Linux .sh'),
+      description: isIos ? 'Choose a Content ZIP, GOG Linux installer, or external package (stored without installation).' : t(source === 'steam' ? 'Steam ZIP' : 'GOG Linux .sh'),
       actions: (
         <>
           <Button
@@ -147,7 +143,6 @@ export function NativeGamesPage() {
           >
             {t('导入资源')}
           </Button>
-          {isIos && <Button disabled={nativeState?.busy} onClick={importExternalTerraria}>Import external EXE / files</Button>}
           <Button
             variant="primary"
             onClick={() => {
@@ -183,7 +178,7 @@ export function NativeGamesPage() {
 
   return (
     <div className="native-games-workspace">
-      <div className="native-game-library" data-library={library}>
+      <div className="native-game-library" data-library={library} data-ios={isIos ? 'true' : undefined}>
         <div className="library-picker" role="group" aria-label={t('游戏资源')}>
           <Button
             aria-pressed={library === 'terraria'}
@@ -231,12 +226,9 @@ export function NativeGamesPage() {
                     {source === 'android' && isIos ? (
                       <>
                         <Button className="edition-action" disabled={disabled} onClick={importConvertedMobileContent}>
-                          <EditionIcon name="folder" />Import converted Content ZIP
+                          <EditionIcon name="folder" />Import IPA / ZIP
                         </Button>
-                        <Button className="edition-action" disabled={disabled} onClick={importExternalTerraria}>
-                          <EditionIcon name="folder" />Import external IPA / files
-                        </Button>
-                        <small className="edition-hint" role="status">iOS: external files are saved separately; mobile conversion unavailable.</small>
+                        <small className="edition-hint" role="status">IPA files are stored, not converted.</small>
                       </>
                     ) : source === 'android' ? (
                       <>
@@ -251,11 +243,8 @@ export function NativeGamesPage() {
                           <EditionIcon name="login" />{source === 'gog' && gogOwned ? t('下载游戏资源') : `${t('登录')} ${label}`}
                         </Button>
                         <Button className="edition-action" disabled={disabled} onClick={() => importFile(source === 'steam' ? 'terraria-steam' : 'terraria-gog')}>
-                          <EditionIcon name="folder" />{t('本地导入')}
+                          <EditionIcon name="folder" />{isIos ? (source === 'gog' ? 'Import EXE / SH / ZIP' : 'Local import') : t('本地导入')}
                         </Button>
-                        {isIos && <Button className="edition-action" disabled={disabled} onClick={importExternalTerraria}>
-                          <EditionIcon name="folder" />Import external EXE / files
-                        </Button>}
                       </>
                     )}
                   </article>

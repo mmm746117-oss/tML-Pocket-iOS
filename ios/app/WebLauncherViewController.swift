@@ -517,8 +517,16 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             }
 
         case "import.pick":
+            // A picker that has disappeared without a delegate callback must not lock future imports.
+            if pendingPickRequestId != nil && presentedViewController == nil {
+                cancelPendingPick()
+            }
             guard !state.busy, pendingPickRequestId == nil else {
                 replyErr(id, message: "Another import is already in progress")
+                return
+            }
+            guard presentedViewController == nil, view.window != nil else {
+                replyErr(id, message: "Close the current iOS sheet and try again.")
                 return
             }
             let kind = (params["kind"] as? String) ?? ""
@@ -528,7 +536,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.data], asCopy: true)
             picker.delegate = self
             picker.presentationController?.delegate = self
-            picker.allowsMultipleSelection = (kind == "mod" || kind == "terraria-external")
+            picker.allowsMultipleSelection = kind == "mod" || kind.hasPrefix("terraria")
             present(picker, animated: true)
 
         case "import":
@@ -633,7 +641,12 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
                     self.state.progressPercent = -1
                     self.state.statusMessage = "Ready"
                     self.pushSnapshot()
-                    self.replyOk(requestId, data: true)
+                    let external = IosLauncherState.isExternalTerrariaImport(kind: kind, urls: urls)
+                    if external {
+                        self.replyOk(requestId, data: ["external": true])
+                    } else {
+                        self.replyOk(requestId, data: true)
+                    }
                 }
             } catch {
                 DispatchQueue.main.async {

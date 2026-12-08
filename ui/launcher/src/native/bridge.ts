@@ -70,6 +70,7 @@ export function nativeRequest<T = unknown>(method: string, params: object = {}):
         : [
               'state',
               'import',
+              'import.pick',
               'launch',
               'backups.create',
               'backups.restore',

@@ -675,16 +675,26 @@ final class IosLauncherState {
         }
     }
 
+    static func isExternalTerrariaImport(kind: String, urls: [URL]) -> Bool {
+        if kind == "terraria-external" { return true }
+        guard ["terraria", "terraria-steam", "terraria-gog", "terraria-mobile-content"].contains(kind) else { return false }
+        guard urls.count == 1, let url = urls.first else { return true }
+        let ext = url.pathExtension.lowercased()
+        return ext != "zip" && !(ext == "sh" && kind != "terraria-mobile-content")
+    }
+
     func importLocalFiles(kind: String, urls: [URL], progress: @escaping (String, Int) -> Void) throws {
         guard !urls.isEmpty else { return }
         let fm = FileManager.default
         cancelFlag = false
 
-        switch kind {
-        case "terraria-external":
-            // Keep unsupported source packages separate from installed Terraria content.
-            // Importing a file does not grant ownership or establish runtime compatibility.
+        if Self.isExternalTerrariaImport(kind: kind, urls: urls) {
             try storeExternalTerrariaFiles(urls, progress: progress)
+            notifySnapshotChanged()
+            return
+        }
+
+        switch kind {
         case "tml":
             let url = urls[0]
             try extractArchive(url, to: tmlDir, mode: .tmodloader, label: "tModLoader", progress: progress)
