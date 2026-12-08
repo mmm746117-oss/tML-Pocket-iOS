@@ -37,9 +37,24 @@ This is the iOS (`arm64`, iOS 15+) port of **tML Pocket Launcher** for running *
 ### Stage 1: Runtime & Metal Self-Test (No Game Files Needed)
 1. Launch **tML Pocket** with JIT enabled.
 2. Note the **RAM Budget** line (e.g. `Available / Physical GB`) and confirm `JIT: ACTIVE`.
-3. Tap **Run Complete System Test**, then save the JSON report. A skipped native hook in the default Cecil mode is recorded separately. Metal device creation and FAudio engine creation each have their own result.
+3. Tap **Run All Tests**, then save the JSON report. A skipped native hook in the default Cecil mode is recorded separately. Metal device creation and FAudio engine creation each have their own result.
 4. Follow the [qualification build guide](../BUILD_GUIDE.md) for the selected tML release, resource import and LiveContainer settings. Use the [device test matrix](../TEST_MATRIX.md) to record world interaction and save persistence.
 
 ## Known limits
 
 The ownership and raw iOS conversion gates are open. The [version matrix](../COMPATIBILITY.md) identifies the candidate configuration. See [platform limitations](../PLATFORM_LIMITATIONS.md) for runtime hooks and [known issues](../KNOWN_ISSUES.md) for troubleshooting.
+## GOG Windows offline installer preparation (local computer)
+
+This is a host-side extraction utility, not an on-device Windows installer runtime. On a trusted Windows, Linux or macOS computer, install Python 3 and a compatible version of [innoextract](https://constexpr.org/innoextract/), then run from the repository root:
+
+```sh
+python3 ios/scripts/prepare_terraria_content.py "/path/to/setup_terraria.exe" Terraria-Content.zip
+```
+
+Keep all companion BIN files alongside the EXE. A ZIP containing a single setup EXE and its companion BIN files is also supported; the utility extracts only those files before invoking innoextract. Unknown Inno Setup versions and checksum failures are rejected. If your installer is newer than the extractor supports, install your purchased game normally on Windows and use the installed directory instead:
+
+```sh
+python3 ios/scripts/prepare_terraria_content.py "/path/to/Terraria" Terraria-Content.zip
+```
+
+Transfer the generated ZIP privately to your iPad, then use Games > GOG > Import EXE / SH / ZIP. Only desktop Content files are included; the utility neither executes the installer nor uploads game files. It checks XNB image headers, not the exact Terraria version or complete tModLoader asset requirements. Use the Terraria version required by your installed tML release (the original project qualified 1.4.4.9). Raw IPA conversion and native iOS Inno Setup extraction remain separate unfinished work.

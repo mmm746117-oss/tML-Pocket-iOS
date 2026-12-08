@@ -32,7 +32,9 @@ export function NativeGamesPage() {
   const importConvertedMobileContent = () => {
     closeDialog(false);
     void nativeRequest('import.pick', { kind: 'terraria-mobile-content' }).then((imported) => {
-      if (imported) notify('Content imported. Format preflight passed; gameplay compatibility is not yet verified.');
+      if (imported && typeof imported === 'object' && 'external' in imported) {
+        notify('External files saved in Imports. Not installed; conversion is required.');
+      } else if (imported) notify('Content imported. Format preflight passed; gameplay compatibility is not yet verified.');
     }).catch((failure: Error) => notify(failure.message));
   };
   const [library, setLibrary] = useState<'terraria' | 'tml'>('terraria');
@@ -116,8 +118,8 @@ export function NativeGamesPage() {
         openDialog({
           title: 'Terraria mobile on iOS',
           description: 'Installed App Store apps cannot be scanned. Native mobile asset conversion is not implemented.',
-          body: <p>Choose the Content folder or ZIP from a legally obtained desktop copy or a compatible conversion. The launcher checks the resource inventory before replacing your installation. Open iOS JIT and tap Run All Tests to check this device.</p>,
-          actions: <Button disabled={nativeState?.busy} onClick={importConvertedMobileContent}>Import Content folder or ZIP</Button>,
+          body: <p>Choose a desktop-compatible Content folder or ZIP to install it. An IPA or other external source file is saved in Imports for later preparation.</p>,
+          actions: <Button disabled={nativeState?.busy} onClick={importConvertedMobileContent}>Choose files or Content folder</Button>,
         });
         return;
       }
@@ -130,7 +132,7 @@ export function NativeGamesPage() {
     }
     openDialog({
       title: t('安装 {source} 版 Terraria', { source: source === 'steam' ? 'Steam' : 'GOG' }),
-      description: t(source === 'steam' ? 'Steam ZIP' : 'GOG Linux .sh'),
+      description: isIos ? 'Choose a Content folder, ZIP, or supported GOG Linux installer. Other source files are saved in Imports.' : t(source === 'steam' ? 'Steam ZIP' : 'GOG Linux .sh'),
       actions: (
         <>
           <Button
@@ -176,7 +178,7 @@ export function NativeGamesPage() {
 
   return (
     <div className="native-games-workspace">
-      <div className="native-game-library" data-library={library}>
+      <div className="native-game-library" data-library={library} data-ios={isIos ? 'true' : undefined}>
         <div className="library-picker" role="group" aria-label={t('游戏资源')}>
           <Button
             aria-pressed={library === 'terraria'}
@@ -224,9 +226,9 @@ export function NativeGamesPage() {
                     {source === 'android' && isIos ? (
                       <>
                         <Button className="edition-action" disabled={disabled} onClick={importConvertedMobileContent}>
-                          <EditionIcon name="folder" />Import Content folder or ZIP
+                          <EditionIcon name="folder" />Choose files or Content folder
                         </Button>
-                        <small className="edition-hint" role="status">iOS: installed-app scanning and mobile conversion unavailable.</small>
+                        <small className="edition-hint" role="status">IPA files are saved to Imports for later conversion.</small>
                       </>
                     ) : source === 'android' ? (
                       <>
@@ -241,7 +243,7 @@ export function NativeGamesPage() {
                           <EditionIcon name="login" />{source === 'gog' && gogOwned ? t('下载游戏资源') : `${t('登录')} ${label}`}
                         </Button>
                         <Button className="edition-action" disabled={disabled} onClick={() => importFile(source === 'steam' ? 'terraria-steam' : 'terraria-gog')}>
-                          <EditionIcon name="folder" />{t('本地导入')}
+                          <EditionIcon name="folder" />{isIos ? (source === 'gog' ? 'Import EXE / SH / ZIP' : 'Local import') : t('本地导入')}
                         </Button>
                       </>
                     )}

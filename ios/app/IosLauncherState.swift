@@ -738,10 +738,25 @@ final class IosLauncherState {
         }
     }
 
+    static func isExternalTerrariaImport(kind: String, urls: [URL]) -> Bool {
+        if kind == "terraria-external" { return true }
+        guard ["terraria", "terraria-steam", "terraria-gog", "terraria-mobile-content"].contains(kind) else { return false }
+        guard urls.count == 1, let url = urls.first else { return true }
+        if url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { return false }
+        let ext = url.pathExtension.lowercased()
+        return ext != "zip" && !(ext == "sh" && kind != "terraria-mobile-content")
+    }
+
     func importLocalFiles(kind: String, urls: [URL], progress: @escaping (String, Int) -> Void) throws {
         guard !urls.isEmpty else { return }
         let fm = FileManager.default
         cancelFlag = false
+
+        if Self.isExternalTerrariaImport(kind: kind, urls: urls) {
+            try storeExternalTerrariaFiles(urls, progress: progress)
+            notifySnapshotChanged()
+            return
+        }
 
         switch kind {
         case "tml":
@@ -752,7 +767,7 @@ final class IosLauncherState {
             let url = urls[0]
             if kind == "terraria-mobile-content", url.pathExtension.lowercased() != "zip",
                (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
-                throw NSError(domain: "tMLPocket", code: 4, userInfo: [NSLocalizedDescriptionKey: "Select a ZIP of already converted, legally obtained desktop-compatible Content. Raw mobile packages are not supported."])
+                throw NSError(domain: "tMLPocket", code: 4, userInfo: [NSLocalizedDescriptionKey: "Choose a compatible Terraria Content folder or ZIP."])
             }
             let sourceTag = kind == "terraria-mobile-content" ? "android" : (kind == "terraria-steam" ? "steam" : "gog")
             let label = (kind == "terraria-gog") ? "Terraria (GOG)" : "Terraria Content"
@@ -815,6 +830,38 @@ final class IosLauncherState {
         guard rename(staging.path, destination.path) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
+    }
+
+    private func storeExternalTerrariaFiles(_ urls: [URL], progress: @escaping (String, Int) -> Void) throws {
+        let fm = FileManager.default
+        let imports = docsDir.appendingPathComponent("Imports", isDirectory: true)
+        try fm.createDirectory(at: imports, withIntermediateDirectories: true)
+        let id = UUID().uuidString
+        let staging = imports.appendingPathComponent(".partial-" + id, isDirectory: true)
+        let destination = imports.appendingPathComponent(id, isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        for (index, url) in urls.enumerated() {
+            if cancelFlag { throw ZipExtractor.ZipError.cancelled }
+            let name = url.lastPathComponent
+            progress("Copying " + name + " to Imports...", index * 100 / urls.count)
+            try withReadableFile(url) { readable in
+                let values = try readable.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true else {
+                    throw ZipExtractor.ZipError.invalidArchive("Select a regular file, not a folder or symbolic link.")
+                }
+                // Keep installer companions together; do not silently overwrite same-name files.
+                let target = staging.appendingPathComponent(name)
+                guard !fm.fileExists(atPath: target.path) else {
+                    throw ZipExtractor.ZipError.ioError("Duplicate filename: " + name)
+                }
+                try fm.copyItem(at: readable, to: target)
+            }
+        }
+        if cancelFlag { throw ZipExtractor.ZipError.cancelled }
+        try fm.moveItem(at: staging, to: destination)
+        appendLog("[Import] Saved external files in Imports/" + id + ". Not installed; format conversion and compatibility are unverified.")
+        progress("Files saved to Imports. Not installed.", 100)
     }
 
     private func extractArchive(

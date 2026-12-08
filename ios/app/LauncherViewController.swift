@@ -203,7 +203,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         configureButton(importTmlButton, title: "Import tModLoader .zip", color: .secondarySystemFill, titleColor: .label)
         importTmlButton.addTarget(self, action: #selector(importTmlTapped), for: .touchUpInside)
 
-        configureButton(importContentButton, title: "Import Terraria (.sh / .zip)", color: .secondarySystemFill, titleColor: .label)
+        configureButton(importContentButton, title: "Import Terraria (.zip / .sh / .exe / .ipa)", color: .secondarySystemFill, titleColor: .label)
         importContentButton.addTarget(self, action: #selector(importContentTapped), for: .touchUpInside)
 
         configureButton(importModsButton, title: "Import Mods (.tmod)", color: .secondarySystemFill, titleColor: .label)
@@ -513,7 +513,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     @objc private func importContentTapped() {
-        presentDocumentPicker(for: .terrariaContent, types: [UTType.data, UTType.folder], multiSelect: false)
+        presentDocumentPicker(for: .terrariaContent, types: [UTType.data, UTType.folder], multiSelect: true)
     }
 
     @objc private func importModsTapped() {
@@ -546,21 +546,24 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
 
         busy = true
         refreshDiagnostics()
-        appendLog("[Import] Extracting \(url.lastPathComponent)...")
+        let external = IosLauncherState.isExternalTerrariaImport(kind: importKind, urls: urls)
+        appendLog("[Import] \(external ? "Receiving" : "Extracting") \(url.lastPathComponent)...")
         updateStartupOverlay(title: "Importing \(label)", detail: "Reading archive...", progress: 0)
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             defer { if kind != .terrariaContent { self.sharedState.cleanupTempFiles(urls) } }
             do {
-                try self.sharedState.importLocalFiles(kind: importKind, urls: [url]) { msg, pct in
+                try self.sharedState.importLocalFiles(kind: importKind, urls: urls) { msg, pct in
                     DispatchQueue.main.async {
                         self.updateStartupOverlay(title: "Importing \(label)", detail: msg, progress: pct)
                     }
                 }
                 DispatchQueue.main.async {
                     self.hideStartupOverlay()
-                    self.appendLog("[Import] \(label) extraction complete.")
+                    self.appendLog(external
+                        ? "[Import] External source saved; game resources not installed."
+                        : "[Import] \(label) extraction complete.")
                     self.busy = false
                     self.refreshDiagnostics()
                 }

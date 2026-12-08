@@ -36,3 +36,16 @@ Linux qualification on the user's owned resource streams decoded 866 of 866 FSB5
 The native UnityFS and serialized v21 reader unpacked the iOS 2019.4.15f1 bundle, decoded 2,213 texture paths and resolved 866 unique FSB5 banks through the mobile ResourceManager. This measures textures at the atlas/source level. Desktop sprite coverage, palette and frame parity, fonts, shaders and XACT playback remain open. The app still gates raw mobile publication.
 
 CoreCLR startup and managed diagnosis now run off the UI thread. SDL, Metal and game execution stay on the main thread. The native checkpoint files record stages before blocking calls and available process memory. The test watchdog reports a stalled stage without retrying CoreCLR. Whether these changes resolve the observed iPad freeze is a device check.
+
+## External file intake
+
+The iOS Games cards accept user-selected external files (including IPA, EXE and companion BIN files) through a separate multi-select Files picker. Files are copied as data into a unique Documents/Imports directory; they are not installed or executed, and the existing desktop Content import, preflight and store ownership rules are unchanged. Mobile IPA conversion and native Windows installer extraction remain open.
+
+## iOS import interaction regression follow-up
+
+Restored three-row edition cards; existing iOS import buttons now route selected files by extension. A single ZIP or supported Linux SH still enters validated desktop import; other files and multi-file batches are stored without installation. Picker requests have a longer timeout, detect an abandoned picker, and reject attempts to present over another native sheet. Success messages distinguish storage from installation. Actual iPad interaction and compilation need verification.
+
+
+## Host-side GOG preparation milestone
+
+Added a private, local Python utility that uses the installed innoextract CLI to unpack a legitimately obtained Windows offline installer (EXE or ZIP wrapper with companion BINs), or package an existing desktop installation. It outputs an atomic Content ZIP after minimal XNB image validation. Native diagnostics now handle multi-file selection and distinguish storage from extraction. Synthetic Python tests are added to the existing host content-import gate. No native iOS Inno extraction, IPA conversion, real installer verification or gameplay qualification is claimed.
