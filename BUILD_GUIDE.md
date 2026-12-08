@@ -39,3 +39,14 @@ bash tools/qualify-fna-sound.sh tModLoader.zip /path/to/private-scratch/first.xn
 ```
 
 The host test uses SDL's dummy audio device. To include the repository's Android reference image dimensions in the iOS source audit, append `android/app/src/main/res/raw/pe_texture_layout.tsv` to the `--inspect-owned-ios` command. Its counts describe paths and dimensions in that reference list. Compare against an owned matching desktop release before using the list as a complete compatibility gate.
+
+To compare the complete Build 993 stream with FFmpeg's native Vorbis decoder, install host FFmpeg and libvorbis, then run:
+
+```sh
+python3 tools/compare_fsb5_ffmpeg.py \
+  build/portable/converter/libterraria_converter.so \
+  /path/to/private-scratch/resources.resource \
+  build/portable/_deps/mobile_vgmstream-src/src/coding/libs/vorbis_codebooks_fsb.h --all
+```
+
+The comparison reads only the pinned dependency's setup tables and the locally supplied resource stream. Its output contains frame counts, setup IDs and PCM differences.

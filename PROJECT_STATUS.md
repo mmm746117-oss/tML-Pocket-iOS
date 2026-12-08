@@ -31,7 +31,7 @@ Build 4 is `tMLPocket-iOS-4-1-52a44089.ipa`. The workflow built PR merge commit 
 
 ## Build 993 resource and runtime investigation
 
-Linux qualification on the user's owned resource streams decoded 866 of 866 FSB5 Vorbis banks. The first clip produced 242,176 mono frames at 44,100 Hz from a 27,616-byte bank. The codebook counts were 771 for CADA6A40, 91 for F13EE569 and 4 for 7D6D597B. The first production SoundEffect XNB was read back and its metadata and embedded PCM matched the native decoder. FFmpeg independently decoded a representative from each setup ID. Over the FSB-declared interval, the largest absolute 16-bit PCM difference was two. The reconstructed Ogg streams included extra decoded tail frames, which were excluded from the comparison. No sampled FSB declared an explicit loop chunk.
+Linux qualification on the user's owned resource streams decoded 866 of 866 FSB5 Vorbis banks. The first clip produced 242,176 mono frames at 44,100 Hz from a 27,616-byte bank. The codebook counts were 771 for CADA6A40, 91 for F13EE569 and 4 for 7D6D597B. The first production SoundEffect XNB was read back and its metadata and embedded PCM matched the native decoder. The independent FFmpeg Vorbis reference matched all 866 declared frame counts after reconstructing Ogg positions from Vorbis packet window sizes. The largest absolute 16-bit PCM difference across the corpus was two. No sampled FSB declared an explicit loop chunk.
 
 The native UnityFS and serialized v21 reader unpacked the iOS 2019.4.15f1 bundle, decoded 2,213 texture paths and resolved 866 unique FSB5 banks through the mobile ResourceManager. This measures textures at the atlas/source level. Desktop sprite coverage, palette and frame parity, fonts, shaders and XACT playback remain open. The app still gates raw mobile publication.
 
@@ -56,3 +56,13 @@ Added a private, local Python utility that uses the installed innoextract CLI to
 - The low-resolution profile parsed 13,577 records. All 1,746 reduced animations need different frame counts from the Android Unity 2021 formula. The audit leaves their reconstruction unqualified and uses the high-resolution set for mapping.
 - Of the Android dimension reference's 13,594 image rows, 567 matched direct textures and 12,728 matched atlas dimensions. Of the remaining 299, 188 had no matching hash and 111 had a dimensions or sheet mismatch. This check excludes Android conversion aliases and overlays. See [COMPATIBILITY.md](COMPATIBILITY.md).
 - The first actual SoundEffect XNB loaded through FNA from tML v2025.12.3.0 and reached the Playing state with FAudio's Linux dummy device. Reported duration was 5.491519 seconds. The music encoder now writes complete ADPCM blocks as decoded PCM arrives. A synthetic split-buffer regression test compares its output with whole-buffer ADPCM. The full XACT bank and iOS playback still require qualification.
+
+## Build 10 device candidate
+
+[Build 10](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/48177230430) passed Linux portable tests, the iPhoneOS SDK type-check, managed release preparation, Swift host tests, the host GOG preparation suite and final IPA verification on the Intel macOS runner. [Apple converter qualification](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/48177218978) separately passed macOS smoke tests and arm64 iOS linking and inspection.
+
+- [Download tMLPocket-iOS-10-1-26dfa210.ipa](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/48177230430/artifacts/16224194817). Extract the outer Actions ZIP, then import the IPA into LiveContainer.
+- Build source head `2b041cf3a309d1b20e20b32ba453b9644ffb8c06`, PR merge SHA `26dfa2107d0c643f1b8cbd8c65f10608e5cb3e9e`.
+- GitHub artifact ZIP SHA-256 `7669fd142325ec163806c70b7bf4334c2c38a59115375000fccdcc81565c869a`. Artifact expiry 06:43 on December 23, 2026 in Manila.
+- IPA run 9 was superseded during the Apple stage when review found SDL registered the CoreCLR worker as the main thread. Build 10 places SDL registration on the UIKit thread and keeps managed qualification on a worker.
+- Next evidence is a device Run All Tests JSON report or the preserved checkpoint log if startup stalls. Game content is optional for that qualification. No raw iOS installation, vanilla world or Calamity play has passed on device.

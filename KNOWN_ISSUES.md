@@ -10,3 +10,4 @@
 | Runtime reports initialization failure | Export the JSON report. Record runtime selection, JIT probe status, build and process memory; restart fully before changing runtime mode. |
 | Runner never acquired | Inspect the Actions check annotation. Retry on a listed alternative host when available. Source edits do not resolve capacity incidents. |
 | Files picker does not appear in LiveContainer | Review the guest's Fix File Picker setting in LiveContainer and retry. |
+| A test or launcher stops advancing | After restarting the guest, use the diagnostics sheet's Share Logs or copy the partial JSON and runtime checkpoint logs from Documents/Diagnostics. A watchdog report may identify a blocked phase. |
