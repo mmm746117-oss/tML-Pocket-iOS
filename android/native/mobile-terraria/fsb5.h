@@ -19,6 +19,7 @@ typedef struct {
 typedef int (*tml_pcm_sink)(const void *pcm, size_t bytes, void *context);
 
 // The input stays alive until the call returns. A nonzero sink result stops decoding.
+// The sink can read format info during decoding. Discard it when the call fails.
 // Returns 0 on success, -1 for invalid/unsupported audio and -2 on sink failure.
 int tml_decode_fsb5_memory(const void *input, size_t size, tml_fsb5_info *info,
                           tml_pcm_sink sink, void *context);

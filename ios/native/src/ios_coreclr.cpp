@@ -14,6 +14,7 @@
 #include <dlfcn.h>
 #include <filesystem>
 #include <mutex>
+#include <pthread.h>
 #include <string>
 #include <unordered_set>
 #include <unistd.h>
@@ -252,9 +253,6 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
         setenv("DOTNET_GCConserveMemory", conserve, 1);
     }
 
-    // Inform SDL3 that our UIKit AppDelegate owns main() before FNA initializes SDL.
-    SDL_SetMainReady();
-
     checkpoint("native-library-preload");
     preload_framework_dylibs(frameworks_dir);
     checkpoint("native-coreclr-dlopen");
@@ -484,6 +482,14 @@ __attribute__((visibility("default"))) int tml_ios_run_selftest(
 
     begin_checkpoints(docs_dir, "qualification-runtime.log", graphics == 0);
     checkpoint(graphics ? "qualification-graphics-begin" : "qualification-managed-begin");
+    if (graphics) {
+        if (!pthread_main_np()) {
+            set_error("SDL and Metal qualification requires the UIKit main thread.");
+            return -1;
+        }
+        // SDL_SetMainReady records the calling thread as SDL's main thread.
+        SDL_SetMainReady();
+    }
     int effective_interp = resolve_effective_interp_mode(app_bundle_dir, interp_mode);
     if (!check_mode(effective_interp)) return -4;
     if (effective_interp != 0) {
@@ -552,7 +558,10 @@ __attribute__((visibility("default"))) int tml_ios_launch_game(
         setenv("TML_MOBILE_PATCHES", "mobile-perf", 1);
     }
 
-    // Ensure SDL3 main-ready flag is set even if CoreCLR was already initialized earlier.
+    if (!pthread_main_np()) {
+        set_error("The game must enter SDL on the UIKit main thread.");
+        return -1;
+    }
     SDL_SetMainReady();
 
     std::string work_dir = fs::path(tml_assembly_path).parent_path().string();

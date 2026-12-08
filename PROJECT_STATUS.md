@@ -49,3 +49,10 @@ Restored three-row edition cards; existing iOS import buttons now route selected
 ## Host-side GOG preparation milestone
 
 Added a private, local Python utility that uses the installed innoextract CLI to unpack a legitimately obtained Windows offline installer (EXE or ZIP wrapper with companion BINs), or package an existing desktop installation. It outputs an atomic Content ZIP after minimal XNB image validation. Native diagnostics now handle multi-file selection and distinguish storage from extraction. Synthetic Python tests are added to the existing host content-import gate. No native iOS Inno extraction, IPA conversion, real installer verification or gameplay qualification is claimed.
+
+## Native atlas and host FNA qualification
+
+- The high-resolution Build 993 atlases reconstructed 11,830 rectangular and 1,747 animated sprites and produced 1,466,242,588 bytes of premultiplied RGBA cumulatively, one sheet at a time. Five desktop font payloads serialized from the source metadata. Visual parity and FNA font loading remain unverified.
+- The low-resolution profile parsed 13,577 records. All 1,746 reduced animations need different frame counts from the Android Unity 2021 formula. The audit leaves their reconstruction unqualified and uses the high-resolution set for mapping.
+- Of the Android dimension reference's 13,594 image rows, 567 matched direct textures and 12,728 matched atlas dimensions. Of the remaining 299, 188 had no matching hash and 111 had a dimensions or sheet mismatch. This check excludes Android conversion aliases and overlays. See [COMPATIBILITY.md](COMPATIBILITY.md).
+- The first actual SoundEffect XNB loaded through FNA from tML v2025.12.3.0 and reached the Playing state with FAudio's Linux dummy device. Reported duration was 5.491519 seconds. The music encoder now writes complete ADPCM blocks as decoded PCM arrives. A synthetic split-buffer regression test compares its output with whole-buffer ADPCM. The full XACT bank and iOS playback still require qualification.

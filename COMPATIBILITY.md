@@ -20,3 +20,5 @@ With access to both an owned matching desktop Content folder and a converted fol
 ```sh
 python3 tools/compare_terraria_content.py OwnedContent ConvertedContent > comparison.json
 ```
+
+Build 993 high-resolution atlas reconstruction and desktop filename mapping are separate. The Android reference dimension list accounts for 13,594 image rows. Native direct and atlas matches account for 13,295 rows before aliases or substitutions. A supported iOS import profile still needs the unresolved images, target effects, an owned 1.4.4.9 reference inventory and the XACT bank in the actual runtime.

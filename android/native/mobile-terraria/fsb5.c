@@ -172,6 +172,10 @@ int tml_decode_fsb5_memory(const void *input, size_t size, tml_fsb5_info *info,
         (metadata.frames && format->play_samples != metadata.frames))
         goto close_stream;
 
+    metadata.channels = format->channels;
+    metadata.rate = format->sample_rate;
+    metadata.frames = (uint32_t)format->play_samples;
+    *info = metadata;
     int64_t frames = 0;
     while (!stream->decoder->done) {
         if (libvgmstream_render(stream) < 0)
@@ -185,13 +189,8 @@ int tml_decode_fsb5_memory(const void *input, size_t size, tml_fsb5_info *info,
         }
         frames += samples;
     }
-    if (frames == format->play_samples) {
-        metadata.channels = format->channels;
-        metadata.rate = format->sample_rate;
-        metadata.frames = (uint32_t)frames;
-        *info = metadata;
+    if (frames == format->play_samples)
         result = 0;
-    }
 
 close_stream:
     libvgmstream_free(stream);

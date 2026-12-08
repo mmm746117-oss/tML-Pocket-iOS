@@ -1,4 +1,4 @@
-// Experimental qualification only. No game data, import UI or production bridge.
+// Synthetic qualification runs on hosts and in the app without game data.
 #include "converter.h"
 #include "adpcm.h"
 #include "fsb5.h"
@@ -6,6 +6,15 @@
 #include "xnb.h"
 #include <array>
 #include <cstdio>
+#include <cstring>
+#include <sstream>
+
+#ifdef TML_CONVERTER_HOST_TOOLS
+#include <chrono>
+#include <limits>
+#include <set>
+#include <zlib.h>
+#endif
 
 namespace {
 void checkFsb5()
@@ -69,6 +78,19 @@ int tml_converter_synthetic_smoke(const char *workdir) noexcept
         const Bytes stereo(adpcmFramesPerBlock * 4, 0);
         require(encodeMsAdpcm(stereo, 2).size() == 2 * adpcmBytesPerChannel,
             "Stereo ADPCM block size");
+        Bytes musicPcm(adpcmFramesPerBlock * 12 + 4);
+        for (size_t i = 0; i < musicPcm.size(); ++i) musicPcm[i] = uint8_t(i * 29);
+        AdpcmWriter music;
+        std::ostringstream rendered;
+        music.push(rendered, View(musicPcm).first(204), 2);
+        music.push(rendered, View(musicPcm).subspan(204, 500), 2);
+        music.push(rendered, View(musicPcm).subspan(704), 2);
+        music.finish(rendered, 2);
+        const auto reference = encodeMsAdpcm(musicPcm, 2);
+        const auto streamed = rendered.str();
+        require(streamed.size() == reference.size() &&
+            std::memcmp(streamed.data(), reference.data(), reference.size()) == 0,
+            "Streaming XACT ADPCM differs from whole-buffer encoding");
         require(!encodeXnbLzx(pcm).empty(), "LZX encoding failed");
 
         Image atlas(2, 1);
@@ -130,12 +152,111 @@ int tml_converter_synthetic_smoke(const char *workdir) noexcept
 }
 
 #ifdef TML_CONVERTER_HOST_TOOLS
-#include "unity.h"
-#include <chrono>
-#include <set>
+
+namespace {
+using namespace terraria;
+
+uint32_t atlasKey(std::string name)
+{
+    for (auto &c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return crc32(0, reinterpret_cast<const uint8_t *>(name.data()), name.size());
+}
+
+void inspectAtlas(const UnityResources &profile, const char *desktopLayout, bool low)
+{
+    const Regions regions = readAtlasRegions(profile, low);
+    if (low) {
+        size_t records = 0, reducedAnimations = 0, changedFrameCounts = 0;
+        for (const auto &[key, entries] : regions) {
+            for (const auto &record : entries) {
+                ++records;
+                if (record.divisor == 1 || record.frames.empty()) continue;
+                ++reducedAnimations;
+                const auto androidColumns = (record.width * record.divisor + record.frameWidth - 1) / record.frameWidth;
+                const auto androidRows = (record.height * record.divisor + record.frameHeight - 1) / record.frameHeight;
+                if (size_t(androidColumns) * androidRows != record.frames.size()) ++changedFrameCounts;
+            }
+        }
+        std::printf("{\"resolution\":\"low\",\"keys\":%zu,\"recordsParsed\":%zu,"
+            "\"reducedAnimations\":%zu,\"differentAndroidFrameCounts\":%zu}\n",
+            regions.size(), records, reducedAnimations, changedFrameCounts);
+        return;
+    }
+    std::map<std::string, std::vector<const Region *>> bySheet;
+    for (const auto &[key, records] : regions)
+        for (const auto &record : records) bySheet[record.sheet].push_back(&record);
+    size_t rectangles = 0, animations = 0, reduced = 0, missing = 0, failed = 0;
+    uint64_t rgbaBytes = 0;
+    for (const auto &[path, records] : bySheet) {
+        if (!profile.assets.contains(path)) {
+            missing += records.size();
+            continue;
+        }
+        const auto atlas = loadAtlas(profile, path);
+        for (const auto *record : records) {
+            if (record->divisor != 1 && !record->frames.empty()) {
+                ++reduced;
+                continue;
+            }
+            try {
+                auto texture = texturePayload(unpackSprite(atlas, *record));
+                rgbaBytes += texture.size() - 20;
+                if (record->frames.empty()) ++rectangles;
+                else ++animations;
+            } catch (const std::exception &e) {
+                if (failed < 10) std::fprintf(stderr, "%s: %s\n", path.c_str(), e.what());
+                ++failed;
+            }
+        }
+    }
+    std::printf("{\"resolution\":\"%s\",\"keys\":%zu,\"rectangles\":%zu,\"animations\":%zu,"
+        "\"rgbaBytes\":%llu,\"unsupportedReducedAnimations\":%zu,\"missingAtlasRecords\":%zu,\"failed\":%zu}\n",
+        low ? "low" : "high", regions.size(), rectangles, animations, static_cast<unsigned long long>(rgbaBytes),
+        reduced, missing, failed);
+
+    if (desktopLayout) {
+        std::ifstream inventory(desktopLayout);
+        std::string path;
+        std::getline(inventory, path); // Path, Width, Height header.
+        size_t required = 0, direct = 0, exact = 0, missingHash = 0, dimensionMismatch = 0, ambiguous = 0;
+        int width, height;
+        while (std::getline(inventory, path, '\t') && inventory >> width >> height) {
+            inventory.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+            if (!path.starts_with("Images/")) continue;
+            ++required;
+            auto mobile = "content/" + path;
+            for (auto &c : mobile) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            if (auto asset = profile.assets.find(mobile); asset != profile.assets.end() && asset->second.type == UnityAsset::Texture) {
+                auto texture = profile.texture(asset->second);
+                if (texture.width == width && texture.height == height) ++direct;
+                else ++dimensionMismatch;
+                continue;
+            }
+            auto relative = fs::path(path.substr(7)).replace_extension(".png");
+            auto found = regions.find(atlasKey(relative.generic_string()));
+            if (found == regions.end()) found = regions.find(atlasKey(relative.filename().string()));
+            if (found == regions.end()) {
+                ++missingHash;
+                continue;
+            }
+            const auto count = std::ranges::count_if(found->second, [&](const Region &r) {
+                return profile.assets.contains(r.sheet) && r.width * r.divisor == width && r.height * r.divisor == height;
+            });
+            if (count == 1) ++exact;
+            else if (count > 1) ++ambiguous;
+            else ++dimensionMismatch;
+        }
+        require(required > 0, "The desktop layout supplied no image rows");
+        std::printf("{\"desktopImages\":%zu,\"directDimensions\":%zu,\"atlasDimensions\":%zu,"
+            "\"missingHashes\":%zu,\"sizeOrSheetMismatch\":%zu,\"ambiguous\":%zu}\n",
+            required, direct, exact, missingHash, dimensionMismatch, ambiguous);
+    }
+    require(failed == 0 && missing == 0, "Atlas source reconstruction failed");
+}
+}
 
 extern "C" __attribute__((visibility("default")))
-int tml_inspect_ios_unity(const char *workdir) noexcept
+int tml_inspect_ios_unity(const char *workdir, const char *desktopLayout) noexcept
 {
     try {
         using namespace terraria;
@@ -172,7 +293,21 @@ int tml_inspect_ios_unity(const char *workdir) noexcept
         std::printf("{\"texturePathsDecoded\":%zu,\"decodedPixels\":%llu,\"textPathsRead\":%zu,"
             "\"audioPathsResolved\":%zu,\"uniqueAudioBanksResolved\":%zu,\"failed\":%zu,\"seconds\":%.3f}\n",
             textures, static_cast<unsigned long long>(pixels), text, audio, audioBanks.size(), failed, seconds);
-        return failed ? 1 : 0;
+        inspectAtlas(profile, desktopLayout, false);
+        inspectAtlas(profile, nullptr, true);
+        constexpr std::array<std::string_view, 5> fonts{"combat_crit", "combat_text", "death_text", "item_stack", "mouse_text"};
+        size_t fontsDecoded = 0, fontsFailed = 0;
+        for (auto font : fonts) {
+            try {
+                require(!fontPayload(profile, "content/fonts/" + std::string(font)).empty(), "Empty font payload");
+                ++fontsDecoded;
+            } catch (const std::exception &e) {
+                std::fprintf(stderr, "Font %.*s: %s\n", int(font.size()), font.data(), e.what());
+                ++fontsFailed;
+            }
+        }
+        std::printf("{\"fontPayloadsDecoded\":%zu,\"fontsFailed\":%zu}\n", fontsDecoded, fontsFailed);
+        return failed || fontsFailed ? 1 : 0;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "%s\n", e.what());
         return 1;

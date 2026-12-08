@@ -8,3 +8,4 @@
 
 - Decode FSB5 Vorbis through the pinned vgmstream and libvorbis code already shipped by the project. Check the bank envelope, sample metadata and packet boundaries first and stream PCM through a bounded sink. Use raw Vorbis packets in production. The optional independent host comparison uses Ogg solely to feed FFmpeg.
 - Keep the Build 993 Unity 2019.4.15f1 iOS profile separate from Unity 2021.3 Android object layouts. PVRTC decode uses the MIT-licensed PowerVR SDK pinned at `63f0098acdc11ec9a072c30000d2fa670a955bee`. [Source and license](https://github.com/powervr-graphics/Native_SDK/tree/63f0098acdc11ec9a072c30000d2fa670a955bee)
+- Keep CoreCLR initialization separate from SDL main-thread registration. The pinned SDL sets its main-thread ID from the first `SDL_SetMainReady` caller. Only the UIKit-thread graphics and game paths call it.

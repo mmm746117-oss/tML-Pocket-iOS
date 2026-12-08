@@ -31,3 +31,11 @@ python3 tools/qualify_fsb5.py build/portable/converter/libterraria_converter.so 
 ```
 
 Use `.dylib` for the library on macOS. Keep the generated XNB and the expanded resource file private. For an interrupted device qualification, the guest's `Documents/Diagnostics` directory contains the current partial report and `qualification-runtime.log`. A launch attempt writes `launch-runtime.log`. The diagnostics sheet's Share Logs includes both checkpoint logs.
+
+To exercise the generated first XNB through the official release's FNA reader and FAudio on a Linux host with the pinned .NET SDK, run:
+
+```sh
+bash tools/qualify-fna-sound.sh tModLoader.zip /path/to/private-scratch/first.xnb 242176 44100
+```
+
+The host test uses SDL's dummy audio device. To include the repository's Android reference image dimensions in the iOS source audit, append `android/app/src/main/res/raw/pe_texture_layout.tsv` to the `--inspect-owned-ios` command. Its counts describe paths and dimensions in that reference list. Compare against an owned matching desktop release before using the list as a complete compatibility gate.

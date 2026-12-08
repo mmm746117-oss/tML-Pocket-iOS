@@ -4,6 +4,7 @@
 
 #include <array>
 #include <charconv>
+#include <exception>
 #include <list>
 #include <set>
 #include <unordered_set>
@@ -140,6 +141,33 @@ std::vector<int> musicOrder(View soundBank)
     return order;
 }
 
+std::pair<tml_fsb5_info, size_t> encodeMusic(View source, std::ostream &output)
+{
+    struct Conversion {
+        std::ostream &output;
+        AdpcmWriter writer;
+        tml_fsb5_info info{};
+        size_t written = 0;
+        std::exception_ptr error;
+    } state{output};
+    auto encode = [](const void *bytes, size_t size, void *context) {
+        auto &state = *static_cast<Conversion *>(context);
+        try {
+            state.written += state.writer.push(state.output, View(static_cast<const uint8_t *>(bytes), size),
+                state.info.channels);
+            return 0;
+        } catch (...) {
+            state.error = std::current_exception();
+            return -1;
+        }
+    };
+    const int rc = tml_decode_fsb5_memory(source.data(), source.size(), &state.info, encode, &state);
+    if (state.error) std::rethrow_exception(state.error);
+    require(rc == 0, "Unable to decode FSB5 music");
+    state.written += state.writer.finish(output, state.info.channels);
+    return {state.info, state.written};
+}
+
 int music(const UnityResources &unity, const fs::path &workspace, const fs::path &content,
     const Progress &progress, std::unordered_set<uint32_t> &audioSetupIds)
 {
@@ -162,21 +190,19 @@ int music(const UnityResources &unity, const fs::path &workspace, const fs::path
     for (size_t i = 0; i < tracks.size(); ++i) {
         progress("music", i, tracks.size());
         const auto source = unity.audio(unity.get("content/music/music_" + std::to_string(tracks[i])));
-        const auto audio = decode(source);
-        if (audio.info.setup_id) audioSetupIds.insert(audio.info.setup_id);
-        require(audio.info.rate > 0 && audio.info.rate < (1 << 18), "Unsupported XACT sample rate");
-        const auto encoded = encodeMsAdpcm(audio.samples, audio.info.channels);
-        const uint32_t frames = encoded.size() / (adpcmBytesPerChannel * audio.info.channels) * adpcmFramesPerBlock;
+        const auto [info, encodedBytes] = encodeMusic(source, bank);
+        if (info.setup_id) audioSetupIds.insert(info.setup_id);
+        require(info.rate > 0 && info.rate < (1 << 18), "Unsupported XACT sample rate");
+        const uint32_t frames = encodedBytes / (adpcmBytesPerChannel * info.channels) * adpcmFramesPerBlock;
         require(frames < (1 << 28), "XACT ADPCM track exceeds the sample limit");
-        const uint64_t length = aligned(encoded.size());
+        const uint64_t length = aligned(encodedBytes);
         require(dataStart + offset + length < (1ull << 32), "XACT wave bank size limit exceeded");
         constexpr uint32_t adpcmTag = 2;
-        const uint32_t format = adpcmTag | uint32_t(audio.info.channels) << 2 | uint32_t(audio.info.rate) << 5 |
+        const uint32_t format = adpcmTag | uint32_t(info.channels) << 2 | uint32_t(info.rate) << 5 |
             uint32_t(adpcmBytesPerChannel - 22) << 23;
         for (uint32_t field : {frames << 4, format, offset,
-            uint32_t(encoded.size()), 0u, frames}) put(entries, field);
-        write(bank, encoded);
-        write(bank, View(zeros).first(length - encoded.size()));
+            uint32_t(encodedBytes), 0u, frames}) put(entries, field);
+        write(bank, View(zeros).first(length - encodedBytes));
         offset += length;
     }
     Bytes metadata;
