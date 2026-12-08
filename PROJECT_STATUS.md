@@ -10,7 +10,7 @@ The target is sustained local Calamity gameplay on an iPad Air 5. No physical wo
 
 ## Open gates
 
-1. Run **Run Complete System Test** from the guest's iOS JIT sheet on the physical iPad. Export the result for each available runtime mode in a fresh process. Game files are optional for the initial report.
+1. Run **Run All Tests** from the guest's iOS JIT sheet on the physical iPad. Export the result for each available runtime mode in a fresh process. Game files are optional for the initial report.
 2. Establish a supported installation-verification path for the owned edition. The upstream desktop verifier has no qualified iOS path. Earlier code that forced a GOG result on iOS was removed.
 3. Supply the format inventory from an authorized export before selecting a raw iOS conversion profile. Compare converted resources with owned desktop reference files, then exercise decoding, rendering and audio. The shipping converter entry point runs synthetic fixtures only.
 4. Verify vanilla world interaction and persistence before qualifying gameplay mods, Calamity or performance. [Test matrix](TEST_MATRIX.md) · [Known issues](KNOWN_ISSUES.md)
@@ -28,3 +28,11 @@ The target is sustained local Calamity gameplay on an iPad Air 5. No physical wo
 | [IPA run 4](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47948459711) | Portable qualification, Swift SDK type-check, real-release preparation, packaging and final IPA verification passed. [Download build 4](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47948459711/artifacts/16117008550). |
 
 Build 4 is `tMLPocket-iOS-4-1-52a44089.ipa`. The workflow built PR merge commit `52a44089` from source head `34db7130`. GitHub reports SHA-256 `08732c078ff47094b413b3f1e14d6b162914bd07b66c5a4721c52af3700c1f64` for the outer Actions artifact ZIP and an expiry of December 22, 2026. The final verifier inspected arm64 iOS Mach-O images, deployment targets, dependency resolution, signatures, signed entitlements and required bundle files. LiveContainer installation and device execution remain unverified.
+
+## Build 993 resource and runtime investigation
+
+Linux qualification on the user's owned resource streams decoded 866 of 866 FSB5 Vorbis banks. The first clip produced 242,176 mono frames at 44,100 Hz from a 27,616-byte bank. The codebook counts were 771 for CADA6A40, 91 for F13EE569 and 4 for 7D6D597B. The first production SoundEffect XNB was read back and its metadata and embedded PCM matched the native decoder. FFmpeg independently decoded a representative from each setup ID. Over the FSB-declared interval, the largest absolute 16-bit PCM difference was two. The reconstructed Ogg streams included extra decoded tail frames, which were excluded from the comparison. No sampled FSB declared an explicit loop chunk.
+
+The native UnityFS and serialized v21 reader unpacked the iOS 2019.4.15f1 bundle, decoded 2,213 texture paths and resolved 866 unique FSB5 banks through the mobile ResourceManager. This measures textures at the atlas/source level. Desktop sprite coverage, palette and frame parity, fonts, shaders and XACT playback remain open. The app still gates raw mobile publication.
+
+CoreCLR startup and managed diagnosis now run off the UI thread. SDL, Metal and game execution stay on the main thread. The native checkpoint files record stages before blocking calls and available process memory. The test watchdog reports a stalled stage without retrying CoreCLR. Whether these changes resolve the observed iPad freeze is a device check.

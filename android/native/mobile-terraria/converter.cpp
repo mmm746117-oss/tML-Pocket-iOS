@@ -1,5 +1,6 @@
 #include "control_art.h"
 #include "adpcm.h"
+#include "fsb5.h"
 
 #include <array>
 #include <charconv>
@@ -7,8 +8,6 @@
 #include <set>
 #include <unordered_set>
 #include <zlib.h>
-
-extern "C" int tml_decode_fsb5(const char *input, const char *output, int *channels, int *rate);
 
 namespace terraria {
 namespace {
@@ -24,33 +23,6 @@ constexpr std::array<std::string_view, 8> fontReaders{
     "Microsoft.Xna.Framework.Content.CharReader",
     "Microsoft.Xna.Framework.Content.Vector3Reader",
 };
-std::unordered_set<uint32_t> audioSetupIds;
-
-bool setupId(View fsb, uint32_t &id)
-{
-    require(fsb.size() >= 68 && std::string_view(reinterpret_cast<const char *>(fsb.data()), 4) == "FSB5",
-        "Invalid FSB5 audio header");
-    Reader fileHeader{fsb, 0x18};
-    if (fileHeader.read<uint32_t>() != 0x0f) return false;
-    Reader reader{fsb, 60};
-    (void)reader.read<uint64_t>();
-    require(reader.bytes[60] & 1, "FSB5 Vorbis setup metadata is missing");
-    for (;;) {
-        const uint32_t header = reader.read<uint32_t>();
-        const uint32_t type = header >> 25;
-        const uint32_t size = (header >> 1) & 0xffffff;
-        require(size <= reader.bytes.size() - reader.pos, "Invalid FSB5 audio metadata");
-        if (type == 0x0b) {
-            require(size >= 4, "Empty FSB5 Vorbis setup ID");
-            id = reader.read<uint32_t>();
-            return true;
-        }
-        reader.take(size);
-        if (!(header & 1)) break;
-    }
-    throw std::runtime_error("FSB5 Vorbis setup ID is missing");
-}
-
 uint32_t key(std::string name)
 {
     for (auto &c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
@@ -78,42 +50,43 @@ std::vector<Required> inventory(const fs::path &path)
 }
 
 struct Audio {
-    int channels, rate;
+    tml_fsb5_info info{};
     Bytes samples;
-    uint32_t frames() const { return samples.size() / (channels * 2); }
 };
 
-Audio decode(const fs::path &workspace, View fsb)
+Audio decode(View fsb)
 {
-    const auto input = workspace / "clip.fsb";
-    const auto output = workspace / "clip.pcm";
-    save(input, fsb);
     Audio result{};
-    require(tml_decode_fsb5(input.c_str(), output.c_str(), &result.channels, &result.rate) == 0,
-        "Could not decode FSB5 audio");
-    MappedFile pcm(output);
-    require(pcm.bytes().size() % (result.channels * 2) == 0, "Truncated PCM frames");
-    result.samples.assign(pcm.bytes().begin(), pcm.bytes().end());
+    auto collect = [](const void *pcm, size_t size, void *context) -> int {
+        try {
+            append(*static_cast<Bytes *>(context), View(static_cast<const uint8_t *>(pcm), size));
+            return 0;
+        } catch (...) {
+            return -1;
+        }
+    };
+    require(tml_decode_fsb5_memory(fsb.data(), fsb.size(), &result.info, collect, &result.samples) == 0,
+        "Invalid, unsupported or unreadable FSB5 audio");
     return result;
 }
 
 Bytes soundPayload(const Audio &audio)
 {
     Bytes output;
-    const uint32_t alignment = audio.channels * 2;
+    const uint32_t alignment = audio.info.channels * 2;
     put(output, 18);
     put(output, 1, 2);
-    put(output, audio.channels, 2);
-    put(output, audio.rate);
-    put(output, audio.rate * alignment);
+    put(output, audio.info.channels, 2);
+    put(output, audio.info.rate);
+    put(output, audio.info.rate * alignment);
     put(output, alignment, 2);
     put(output, 16, 2);
     put(output, 0, 2); // PCM WAVEFORMATEX has no extension.
     put(output, audio.samples.size());
     append(output, audio.samples);
-    put(output, 0);
-    put(output, 0);
-    put(output, uint64_t(audio.frames()) * 1000 / audio.rate);
+    put(output, audio.info.loop_start);
+    put(output, audio.info.loop_length);
+    put(output, uint64_t(audio.info.frames) * 1000 / audio.info.rate);
     return output;
 }
 
@@ -168,7 +141,7 @@ std::vector<int> musicOrder(View soundBank)
 }
 
 int music(const UnityResources &unity, const fs::path &workspace, const fs::path &content,
-    const Progress &progress)
+    const Progress &progress, std::unordered_set<uint32_t> &audioSetupIds)
 {
     constexpr uint32_t alignment = 2048, headerSize = 52, bankInfoSize = 96, entrySize = 24;
     const std::array<uint8_t, alignment> zeros{};
@@ -189,17 +162,16 @@ int music(const UnityResources &unity, const fs::path &workspace, const fs::path
     for (size_t i = 0; i < tracks.size(); ++i) {
         progress("music", i, tracks.size());
         const auto source = unity.audio(unity.get("content/music/music_" + std::to_string(tracks[i])));
-        uint32_t id = 0;
-        if (setupId(source, id)) audioSetupIds.insert(id);
-        const auto audio = decode(workspace, source);
-        require(audio.rate > 0 && audio.rate < (1 << 18), "Unsupported XACT sample rate");
-        const auto encoded = encodeMsAdpcm(audio.samples, audio.channels);
-        const uint32_t frames = encoded.size() / (adpcmBytesPerChannel * audio.channels) * adpcmFramesPerBlock;
+        const auto audio = decode(source);
+        if (audio.info.setup_id) audioSetupIds.insert(audio.info.setup_id);
+        require(audio.info.rate > 0 && audio.info.rate < (1 << 18), "Unsupported XACT sample rate");
+        const auto encoded = encodeMsAdpcm(audio.samples, audio.info.channels);
+        const uint32_t frames = encoded.size() / (adpcmBytesPerChannel * audio.info.channels) * adpcmFramesPerBlock;
         require(frames < (1 << 28), "XACT ADPCM track exceeds the sample limit");
         const uint64_t length = aligned(encoded.size());
         require(dataStart + offset + length < (1ull << 32), "XACT wave bank size limit exceeded");
         constexpr uint32_t adpcmTag = 2;
-        const uint32_t format = adpcmTag | uint32_t(audio.channels) << 2 | uint32_t(audio.rate) << 5 |
+        const uint32_t format = adpcmTag | uint32_t(audio.info.channels) << 2 | uint32_t(audio.info.rate) << 5 |
             uint32_t(adpcmBytesPerChannel - 22) << 23;
         for (uint32_t field : {frames << 4, format, offset,
             uint32_t(encoded.size()), 0u, frames}) put(entries, field);
@@ -519,12 +491,28 @@ Bytes adjustedTexture(const Required &item, const Image &image)
 
 }
 
+#ifdef TML_CONVERTER_HOST_TOOLS
+extern "C" __attribute__((visibility("default")))
+int tml_fsb5_sound_xnb(const void *source, size_t size, const char *destination) noexcept
+{
+    try {
+        require(source && destination, "Missing FSB5 input or output path");
+        auto audio = decode(View(static_cast<const uint8_t *>(source), size));
+        writeXnb(destination, soundReaders, soundPayload(audio), false);
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+#endif
+
 std::string convert(const fs::path &workspace, const fs::path &output, const Progress &progress)
 {
     const auto required = inventory(workspace / "inventory.tsv");
     const auto content = output / "Content";
     fs::create_directories(content);
     UnityResources unity(workspace, progress);
+    require(!unity.isIos2019(), "iOS desktop mapping has not been qualified");
     auto regions = readAtlasRegions(unity);
     const auto controlRecipes = workspace / "control-recipes";
     int controlSprites = 0;
@@ -590,6 +578,7 @@ std::string convert(const fs::path &workspace, const fs::path &output, const Pro
     };
     int images = 0, sounds = 0, fonts = 0;
     std::vector<int> silentItemSounds;
+    std::unordered_set<uint32_t> audioSetupIds;
     for (size_t i = 0; i < required.size(); ++i) {
         progress("assets", i, required.size());
         const auto &item = required[i];
@@ -637,7 +626,8 @@ std::string convert(const fs::path &workspace, const fs::path &output, const Pro
             } else if (item.path.starts_with("Sounds/")) {
                 Audio audio;
                 if (asset != unity.assets.end()) {
-                    audio = decode(workspace, unity.audio(asset->second));
+                    audio = decode(unity.audio(asset->second));
+                    if (audio.info.setup_id) audioSetupIds.insert(audio.info.setup_id);
                 } else {
                     constexpr std::string_view itemPrefix = "content/sounds/item_";
                     if (!mobile.starts_with(itemPrefix)) throw std::runtime_error("Missing Unity asset: " + mobile);
@@ -647,7 +637,7 @@ std::string convert(const fs::path &workspace, const fs::path &output, const Pro
                     // Older PE builds omit these item sounds. Keep their XNB slots valid.
                     if (parsed.ec != std::errc{} || parsed.ptr != end || number < 199 || number > 210)
                         throw std::runtime_error("Missing Unity asset: " + mobile);
-                    audio = Audio{1, 22050, Bytes(220 * 2, 0)};
+                    audio = Audio{{1, 22050, 220, 0, 0, 0}, Bytes(220 * 2, 0)};
                     silentItemSounds.push_back(number);
                 }
                 writeXnb(content / item.path, soundReaders, soundPayload(audio), false);
@@ -661,7 +651,7 @@ std::string convert(const fs::path &workspace, const fs::path &output, const Pro
         }
     }
     sheets.clear();
-    const auto tracks = music(unity, workspace, content, progress);
+    const auto tracks = music(unity, workspace, content, progress, audioSetupIds);
     std::string report = "{\"complete\":true,\"missing\":[],\"required_files\":" +
         std::to_string(required.size() + 3) + ",\"converted\":{\"Images\":" + std::to_string(images) +
         ",\"Sounds\":" + std::to_string(sounds) + ",\"Fonts\":" + std::to_string(fonts) +

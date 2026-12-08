@@ -2,7 +2,7 @@
 
 **Without a Mac.** Open the fork's Actions tab, select **Build iOS qualification IPA**, choose the qualification branch and an available macOS runner. Keep the compile references enabled. Leave publication off for qualification. Download the versioned IPA artifact from the successful run and extract the outer Actions ZIP in Files. The IPA itself stays intact.
 
-**On the iPad.** Back up existing worlds and characters before testing. In LiveContainer, create or select a dedicated guest container, tap the add/import control and select the candidate IPA. Launch it and record the OS and LiveContainer versions. The guest's iOS JIT sheet contains **Run Complete System Test**; save the resulting JSON using the share sheet. Each report also lives in the guest's Documents/Diagnostics directory.
+**On the iPad.** Back up existing worlds and characters before testing. In LiveContainer, create or select a dedicated guest container, tap the add/import control and select the candidate IPA. Launch it and record the OS and LiveContainer versions. The guest's iOS JIT sheet contains **Run All Tests**; save the resulting JSON using the share sheet. Each report also lives in the guest's Documents/Diagnostics directory.
 
 Use LiveContainer's documented JIT support for your OS and signing setup. A separate supported developer attachment may be necessary for the running guest. Start a fresh guest process after changing runtime mode. If JIT is unavailable, run in interpreter mode and retain that result as its own qualification. A device reporting the debug flag needs an execution test as well. [LiveContainer installation and JIT documentation](https://github.com/LiveContainer/LiveContainer#usage)
 
@@ -20,3 +20,14 @@ npm --prefix ui/launcher run build -- --mode ios
 ```
 
 **Apple build.** The converter-only workflow runs synthetic fixtures on macOS and checks the linked iOS library with lipo, vtool, nm and otool. On a Mac run `bash ios/scripts/qualify-converter.sh`. The IPA workflow builds the React UI, installs compile references, builds the app and verifies its final archive, architectures, load commands and signature. Full build commands are in [.github/workflows/ios-build.yml](.github/workflows/ios-build.yml). The ad-hoc signature and declared entitlements are build evidence; the guest's effective signing and permissions require device verification.
+
+## Private Build 993 resource qualification
+
+Place owned `data.unity3d` and `resources.resource` into a disposable working directory outside the repository. Use the host converter build above. The Unity inspector writes unpacked scratch files to that directory. Keep the original exports separately.
+
+```sh
+build/portable/converter_smoke --inspect-owned-ios /path/to/private-scratch
+python3 tools/qualify_fsb5.py build/portable/converter/libterraria_converter.so /path/to/private-scratch/resources.resource --first-xnb /path/to/private-scratch/first.xnb > audio-report.json
+```
+
+Use `.dylib` for the library on macOS. Keep the generated XNB and the expanded resource file private. For an interrupted device qualification, the guest's `Documents/Diagnostics` directory contains the current partial report and `qualification-runtime.log`. A launch attempt writes `launch-runtime.log`. The diagnostics sheet's Share Logs includes both checkpoint logs.

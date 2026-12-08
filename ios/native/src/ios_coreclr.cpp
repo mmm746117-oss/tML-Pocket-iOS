@@ -3,7 +3,10 @@
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>
 
+#include <atomic>
 #include <cstdint>
+#include <ctime>
+#include <fcntl.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -55,6 +58,10 @@ struct TmlHostRuntimeContract {
 };
 
 std::mutex g_mutex;
+std::mutex g_runtime_run;
+std::atomic<int> g_initialized_mode{-1};
+bool g_initialization_attempted = false;
+std::string g_checkpoint_path;
 std::string g_last_error;
 std::string g_bcl_dir;
 TmlHostRuntimeContract g_host_contract{};
@@ -62,6 +69,36 @@ void* g_coreclr_lib = nullptr;
 void* g_host_handle = nullptr;
 unsigned int g_domain_id = 0;
 CoreClrExecuteAssemblyFn g_execute_assembly = nullptr;
+
+void checkpoint(const char* stage) {
+    std::string path;
+    {
+        std::lock_guard lock(g_mutex);
+        path = g_checkpoint_path;
+    }
+    if (path.empty() || !stage) return;
+    char row[256];
+    int count = std::snprintf(row, sizeof(row), "%lld %llu %s\n",
+        static_cast<long long>(std::time(nullptr)),
+        static_cast<unsigned long long>(tml_ios_available_memory_bytes()), stage);
+    int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (fd < 0) return;
+    if (count > 0 && count < static_cast<int>(sizeof(row))) {
+        write(fd, row, static_cast<size_t>(count));
+        fsync(fd);
+    }
+    close(fd);
+}
+
+void begin_checkpoints(const char* docs_dir, const char* name, bool reset) {
+    auto folder = fs::path(docs_dir) / "Diagnostics";
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    auto path = folder / name;
+    if (reset) fs::remove(path, ec);
+    std::lock_guard lock(g_mutex);
+    g_checkpoint_path = path.string();
+}
 
 void coreclr_error_writer(const char* message) {
     if (message && *message) {
@@ -218,7 +255,9 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
     // Inform SDL3 that our UIKit AppDelegate owns main() before FNA initializes SDL.
     SDL_SetMainReady();
 
+    checkpoint("native-library-preload");
     preload_framework_dylibs(frameworks_dir);
+    checkpoint("native-coreclr-dlopen");
 
     std::string coreclr_path = frameworks_dir + "/libcoreclr.dylib";
     g_coreclr_lib = dlopen(coreclr_path.c_str(), RTLD_NOW | RTLD_GLOBAL);
@@ -304,6 +343,12 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
                                ", corelib_exists=" + std::to_string(corelib_exists ? 1 : 0) +
                                ", err_writer=" + std::to_string(set_err_writer ? 1 : 0) + ")").c_str());
 
+    if (g_initialization_attempted) {
+        set_error("CoreCLR initialization already failed in this process. Restart the guest.");
+        return false;
+    }
+    g_initialization_attempted = true;
+    checkpoint("coreclr-initialize");
     int hr = init_fn(
         host_dll.c_str(),
         "tMLPocket",
@@ -321,6 +366,8 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
     }
 
     g_execute_assembly = exec_fn;
+    g_initialized_mode.store(interp_mode);
+    checkpoint("coreclr-initialized");
     tml_pocket_managed_log(4, "[iOS CoreCLR] coreclr_initialize succeeded.");
     return true;
 }
@@ -385,6 +432,7 @@ int execute_host(const std::string& app_bundle_dir, std::vector<const char*>& ar
 
     std::string host_dll = app_bundle_dir + "/launcher/MobileLauncher.Host.dll";
     unsigned int exit_code = 0;
+    checkpoint("coreclr-execute-assembly");
     int hr = g_execute_assembly(
         g_host_handle,
         g_domain_id,
@@ -399,25 +447,45 @@ int execute_host(const std::string& app_bundle_dir, std::vector<const char*>& ar
         set_error(buf);
         return -2;
     }
+    checkpoint(exit_code == 0 ? "managed-returned-success" : "managed-returned-failure");
     return static_cast<int>(exit_code);
+}
+
+bool check_mode(int mode) {
+    int actual = g_initialized_mode.load();
+    if (actual >= 0 && actual != mode) {
+        set_error("CoreCLR already uses a different runtime mode. Restart the guest to change it.");
+        return false;
+    }
+    return true;
 }
 
 } // namespace
 
 extern "C" {
 
+__attribute__((visibility("default"))) void tml_ios_runtime_checkpoint(const char* stage) {
+    checkpoint(stage);
+}
+
 __attribute__((visibility("default"))) int tml_ios_run_selftest(
     const char* app_bundle_dir,
     const char* docs_dir,
     const char* cache_dir,
-    int interp_mode) {
+    int interp_mode,
+    int graphics) {
+    std::unique_lock lock(g_runtime_run, std::try_to_lock);
+    if (!lock.owns_lock()) return -3;
     set_error("");
     if (!app_bundle_dir || !docs_dir || !cache_dir) {
         set_error("tml_ios_run_selftest received null path");
         return -1;
     }
 
+    begin_checkpoints(docs_dir, "qualification-runtime.log", graphics == 0);
+    checkpoint(graphics ? "qualification-graphics-begin" : "qualification-managed-begin");
     int effective_interp = resolve_effective_interp_mode(app_bundle_dir, interp_mode);
+    if (!check_mode(effective_interp)) return -4;
     if (effective_interp != 0) {
         setenv("DOTNET_InterpMode", std::to_string(effective_interp).c_str(), 1);
         setenv("TML_IOS_NOJIT", "1", 1);
@@ -428,8 +496,24 @@ __attribute__((visibility("default"))) int tml_ios_run_selftest(
     configure_common_env(app_bundle_dir, docs_dir, cache_dir, effective_interp);
     chdir(docs_dir);
 
-    std::vector<const char*> args = {"--ios-selftest"};
+    std::vector<const char*> args = {graphics ? "--ios-selftest-graphics" : "--ios-selftest"};
     return execute_host(app_bundle_dir, args, effective_interp);
+}
+
+__attribute__((visibility("default"))) int tml_ios_prepare_runtime(
+    const char* app_bundle_dir, const char* docs_dir, const char* cache_dir, int interp_mode) {
+    std::unique_lock lock(g_runtime_run, std::try_to_lock);
+    if (!lock.owns_lock()) return -3;
+    set_error("");
+    if (!app_bundle_dir || !docs_dir || !cache_dir) return -1;
+    begin_checkpoints(docs_dir, "launch-runtime.log", true);
+    checkpoint("launch-runtime-prepare");
+    int effective_interp = resolve_effective_interp_mode(app_bundle_dir, interp_mode);
+    if (!check_mode(effective_interp)) return -4;
+    configure_common_env(app_bundle_dir, docs_dir, cache_dir, effective_interp);
+    const bool initialized = ensure_coreclr_initialized(app_bundle_dir, effective_interp);
+    checkpoint(initialized ? "launch-runtime-ready" : "launch-runtime-failed");
+    return initialized ? 0 : -1;
 }
 
 __attribute__((visibility("default"))) int tml_ios_launch_game(
@@ -439,13 +523,18 @@ __attribute__((visibility("default"))) int tml_ios_launch_game(
     const char* tml_assembly_path,
     const char* terraria_content_dir,
     int interp_mode) {
+    std::unique_lock lock(g_runtime_run, std::try_to_lock);
+    if (!lock.owns_lock()) return -3;
     set_error("");
     if (!app_bundle_dir || !docs_dir || !cache_dir || !tml_assembly_path || !terraria_content_dir) {
         set_error("tml_ios_launch_game received null argument");
         return -1;
     }
 
+    begin_checkpoints(docs_dir, "launch-runtime.log", false);
+    checkpoint("launch-begin");
     int effective_interp = resolve_effective_interp_mode(app_bundle_dir, interp_mode);
+    if (!check_mode(effective_interp)) return -4;
     if (effective_interp != 0) {
         setenv("DOTNET_InterpMode", std::to_string(effective_interp).c_str(), 1);
         setenv("TML_IOS_NOJIT", "1", 1);
@@ -479,7 +568,7 @@ __attribute__((visibility("default"))) int tml_ios_launch_game(
 }
 
 __attribute__((visibility("default"))) int tml_ios_is_coreclr_initialized(void) {
-    return (g_host_handle != nullptr && g_execute_assembly != nullptr) ? 1 : 0;
+    return g_initialized_mode.load() >= 0 ? 1 : 0;
 }
 
 __attribute__((visibility("default"))) const char* tml_ios_last_error(void) {

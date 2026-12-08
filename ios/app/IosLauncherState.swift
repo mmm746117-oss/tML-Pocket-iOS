@@ -75,6 +75,15 @@ final class IosLauncherState {
         loadPreferences()
     }
 
+    func prepareRuntime(mode: Int32, completion: @escaping (String?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let rc = tml_ios_prepare_runtime(Bundle.main.bundlePath, self.docsDir.path, self.cacheDir.path, mode)
+            let error = String(cString: tml_ios_last_error())
+            let message = rc == 0 ? nil : error.isEmpty ? "CoreCLR initialization failed (\(rc)). See Diagnostics." : error
+            DispatchQueue.main.async { completion(message) }
+        }
+    }
+
     // MARK: - Logging
 
     func appendLog(_ line: String) {
@@ -113,6 +122,12 @@ final class IosLauncherState {
         let runtimeLog = userdataDir.appendingPathComponent("dotnet-runtime.log")
         if let fileText = try? String(contentsOf: runtimeLog, encoding: .utf8), !fileText.isEmpty {
             out += "\n\n--- dotnet-runtime.log (tail) ---\n" + String(fileText.suffix(12000))
+        }
+        for name in ["qualification-runtime.log", "launch-runtime.log"] {
+            let path = docsDir.appendingPathComponent("Diagnostics").appendingPathComponent(name)
+            if let stages = try? String(contentsOf: path, encoding: .utf8), !stages.isEmpty {
+                out += "\n\n--- " + name + " ---\n" + String(stages.suffix(4000))
+            }
         }
         return out
     }

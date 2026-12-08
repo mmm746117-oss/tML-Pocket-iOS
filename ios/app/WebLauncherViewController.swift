@@ -695,7 +695,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
     }
 
     private func handleLaunchRequest(id: String) {
-        guard !launching else {
+        guard !launching, !state.busy else {
             replyErr(id, message: "Launch already in progress")
             return
         }
@@ -709,11 +709,13 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         }
 
         launching = true
+        state.busy = true
         updateStartupOverlay(title: "Checking resources", detail: ContentInventory.profile, progress: -1)
         ContentInventory.beforeLaunch(contentDir, checkMods: state.checkEnabledModDependencies) { [weak self] error in
             guard let self = self else { return }
             if let error = error {
                 self.launching = false
+                self.state.busy = false
                 self.hideStartupOverlay()
                 self.replyErr(id, message: error.localizedDescription)
                 return
@@ -729,11 +731,16 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         let cachePath = state.cacheDir.path
 
         replyOk(id, data: ["handedOff": true])
-        updateStartupOverlay(title: "Launching tModLoader", detail: "Initializing CoreCLR & Metal...", progress: -1)
+        updateStartupOverlay(title: "Launching tModLoader", detail: "Initializing CoreCLR…", progress: -1)
         state.appendLog("[WebLauncher] Launching \(tmlDll.path) with Content=\(contentDir.path)")
 
-        Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in
-            guard let self = self else { return }
+        state.prepareRuntime(mode: interpMode) { [weak self, state] failure in
+            guard let self = self else { state.busy = false; return }
+            if let failure = failure {
+                self.finishGameLaunch(rc: -1, error: failure)
+                return
+            }
+            self.updateStartupOverlay(title: "Launching tModLoader", detail: "Loading game assemblies and graphics…", progress: -1)
             tml_pocket_bridge_set_orientation(1)
             let rc = tml_ios_launch_game(
                 bundlePath,
@@ -745,28 +752,32 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             )
             tml_pocket_bridge_set_orientation(0)
             self.view.window?.makeKeyAndVisible()
-            self.hideStartupOverlay()
-            let err = String(cString: tml_ios_last_error())
-            self.state.appendLog("[WebLauncher] Game exited with code \(rc). \(err)")
-            self.launching = false
-            self.refreshToolsPill()
-            if rc != 0 {
-                self.state.lastError = err.isEmpty ? "tModLoader exited with code \(rc)" : err
-            }
-            self.pushSnapshot()
-            self.webView?.evaluateJavaScript(
-                "window.dispatchEvent(new Event('launcher:game-returned'));",
-                completionHandler: nil
-            )
-            if rc != 0 {
-                let msg = err.isEmpty ? "tModLoader exited with code \(rc). Check View Logs or iOS JIT -> Share for details." : err
-                let alert = UIAlertController(title: "Launch Failed", message: msg, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: "Open Logs", style: .default) { [weak self] _ in
-                    self?.openNativeTools()
-                })
-                alert.addAction(UIAlertAction(title: "OK", style: .cancel))
-                self.present(alert, animated: true)
-            }
+            self.finishGameLaunch(rc: rc, error: String(cString: tml_ios_last_error()))
+        }
+    }
+
+    private func finishGameLaunch(rc: Int32, error: String) {
+        hideStartupOverlay()
+        state.appendLog("[WebLauncher] Game exited with code \(rc). \(error)")
+        launching = false
+        state.busy = false
+        refreshToolsPill()
+        if rc != 0 {
+            self.state.lastError = error.isEmpty ? "tModLoader exited with code \(rc)" : error
+        }
+        self.pushSnapshot()
+        self.webView?.evaluateJavaScript(
+            "window.dispatchEvent(new Event('launcher:game-returned'));",
+            completionHandler: nil
+        )
+        if rc != 0 {
+            let msg = error.isEmpty ? "tModLoader exited with code \(rc). Check View Logs or iOS JIT -> Share for details." : error
+            let alert = UIAlertController(title: "Launch Failed", message: msg, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Open Logs", style: .default) { [weak self] _ in
+                self?.openNativeTools()
+            })
+            alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+            self.present(alert, animated: true)
         }
     }
 

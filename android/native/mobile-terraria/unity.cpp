@@ -1,4 +1,5 @@
 #include "unity.h"
+#include "third-party/pvrtc/PVRTDecompress.h"
 
 #include <fcntl.h>
 #include <lz4.h>
@@ -6,6 +7,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <limits>
+#include <cstring>
 
 namespace terraria {
 MappedFile::MappedFile(const fs::path &path)
@@ -102,23 +104,34 @@ fs::path unpack(const fs::path &workspace, const Progress &progress)
 }
 
 struct SerializedFile {
+    bool ios2019 = false;
     std::unordered_map<uint64_t, UnityAsset> objects;
     std::vector<std::string> externals;
 
     explicit SerializedFile(View data) {
         Reader header{data, 0, true};
-        header.take(8);
-        require(header.read<uint32_t>() == 22, "Unsupported Unity serialized file version");
-        header.take(4);
+        auto metadataLength = header.read<uint32_t>();
+        uint64_t fileLength = header.read<uint32_t>();
+        const auto version = header.read<uint32_t>();
+        require(version == 21 || version == 22, "Unsupported Unity serialized file version");
+        uint64_t dataOffset = header.read<uint32_t>();
         require(header.read<uint8_t>() == 0, "Unsupported big-endian Unity assets");
         header.take(3);
-        const auto metadataLength = header.read<uint32_t>();
-        require(header.read<uint64_t>() == data.size(), "Invalid serialized Unity file size");
-        const auto dataOffset = header.read<uint64_t>();
-        header.take(8);
+        if (version == 22) {
+            metadataLength = header.read<uint32_t>();
+            fileLength = header.read<uint64_t>();
+            dataOffset = header.read<uint64_t>();
+            header.take(8);
+        }
+        require(fileLength == data.size() && dataOffset <= data.size() &&
+            dataOffset >= header.pos && metadataLength <= dataOffset - header.pos,
+            "Invalid serialized Unity file size or metadata range");
         Reader reader{slice(data, 0, header.pos + metadataLength), header.pos};
-        require(reader.string().starts_with("2021.3."), "Unsupported Unity object layout");
-        reader.take(4);
+        const auto engine = reader.string();
+        const auto platform = reader.read<uint32_t>();
+        ios2019 = version == 21 && platform == 9 && engine == "2019.4.15f1";
+        require(ios2019 || (version == 22 && engine.starts_with("2021.3.")),
+            "Unsupported Unity engine or target platform");
         require(reader.read<uint8_t>() == 0, "Unsupported serialized Unity type tree");
         const auto typeCount = reader.read<uint32_t>();
         require(typeCount <= 20000, "Too many serialized Unity types");
@@ -133,12 +146,13 @@ struct SerializedFile {
         for (uint32_t i = 0; i < objectsCount; ++i) {
             reader.align();
             const auto id = reader.read<uint64_t>();
-            const auto offset = reader.read<uint64_t>();
+            const uint64_t offset = version == 22 ? reader.read<uint64_t>() : reader.read<uint32_t>();
             const auto length = reader.read<uint32_t>();
             const auto type = reader.read<uint32_t>();
             require(type < types.size() && dataOffset <= data.size() && offset <= data.size() - dataOffset,
                 "Invalid serialized Unity object");
-            objects.emplace(id, UnityAsset{types[type], slice(data, dataOffset + offset, length)});
+            require(objects.emplace(id, UnityAsset{types[type], slice(data, dataOffset + offset, length)}).second,
+                "Duplicate serialized Unity object ID");
         }
         const auto scripts = reader.read<uint32_t>();
         require(scripts <= 100000, "Too many serialized Unity script references");
@@ -177,6 +191,8 @@ UnityResources::UnityResources(const fs::path &workspace, const Progress &progre
     }
     SerializedFile managerFile(files.at("globalgamemanagers"));
     SerializedFile resources(files.at("resources.assets"));
+    require(managerFile.ios2019 == resources.ios2019, "Mismatched Unity profile within archive");
+    ios2019 = resources.ios2019;
     const auto manager = std::ranges::find_if(managerFile.objects,
         [](const auto &item) { return item.second.type == UnityAsset::Manager; });
     require(manager != managerFile.objects.end(), "Unity resource manager is missing");
@@ -191,7 +207,13 @@ UnityResources::UnityResources(const fs::path &workspace, const Progress &progre
         require(file > 0 && file <= managerFile.externals.size() &&
             basename(managerFile.externals[file - 1]) == "resources.assets",
             "Unsupported external Unity resource container");
-        assets.insert_or_assign(std::move(name), resources.objects.at(object));
+        const auto &asset = resources.objects.at(object);
+        auto [entry, inserted] = assets.try_emplace(std::move(name), asset);
+        if (!inserted) {
+            require(!ios2019 || entry->second.data.data() == asset.data.data(),
+                "Conflicting Unity resource path");
+            entry->second = asset;
+        }
     }
 }
 
@@ -212,17 +234,38 @@ Image UnityResources::texture(const UnityAsset &asset) const
     reader.align();
     const int width = reader.read<int32_t>();
     const int height = reader.read<int32_t>();
-    reader.take(8);
+    reader.take(ios2019 ? 4 : 8);
     const auto format = reader.read<uint32_t>();
     // Skip mipmap settings, texture sampler state, lightmap format and color space.
     reader.take(52);
-    reader.take(reader.read<uint32_t>());
-    reader.align();
+    if (!ios2019) {
+        reader.take(reader.read<uint32_t>());
+        reader.align();
+    }
     auto pixels = reader.take(reader.read<uint32_t>());
     if (pixels.empty()) {
-        const auto offset = reader.read<uint64_t>();
+        const uint64_t offset = ios2019 ? reader.read<uint32_t>() : reader.read<uint64_t>();
         const auto size = reader.read<uint32_t>();
         pixels = slice(files.at(basename(reader.alignedString())), offset, size);
+    }
+    if (ios2019 && format == 32) {
+        require(width >= 8 && height >= 8 && std::has_single_bit(uint32_t(width)) &&
+            std::has_single_bit(uint32_t(height)) && width <= 8192 && height <= 8192,
+            "Unsupported PVRTC dimensions");
+        const auto size = size_t(width) * height / 2;
+        // The SDK loads uint32_t words. Copy unaligned iOS stream slices into aligned storage.
+        const auto packed = slice(pixels, 0, size);
+        std::vector<uint32_t> words(size / sizeof(uint32_t));
+        std::memcpy(words.data(), packed.data(), size);
+        Image result(width, height);
+        require(pvr::PVRTDecompressPVRTC(words.data(), 0, width, height, result.rgba.data()) == size,
+            "Unable to decode PVRTC texture");
+        for (int y = 0; y < height / 2; ++y) {
+            auto row = result.rgba.begin() + result.offset(0, y);
+            std::swap_ranges(row, row + size_t(width) * 4,
+                result.rgba.begin() + result.offset(0, height - y - 1));
+        }
+        return result;
     }
     const int stride = format == 1 ? 1 : format == 3 ? 3 : format == 4 ? 4 : format == 13 ? 2 : 0;
     require(stride != 0, "Unsupported Unity texture format");

@@ -176,7 +176,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         ]))
 
         // 2. Self-Test Card
-        configureButton(selfTestButton, title: "Run Complete System Test", color: .systemBlue)
+        configureButton(selfTestButton, title: "Run All Tests", color: .systemBlue)
         selfTestButton.addTarget(self, action: #selector(runSelfTest), for: .touchUpInside)
 
         let selfTestHint = UILabel()
@@ -185,7 +185,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         selfTestHint.textColor = .secondaryLabel
         selfTestHint.numberOfLines = 0
 
-        stackView.addArrangedSubview(makeCard(title: "2. Vertical-Slice Verification", views: [
+        stackView.addArrangedSubview(makeCard(title: "Run All Tests", views: [
             selfTestHint,
             selfTestButton
         ]))
@@ -412,32 +412,41 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     @objc private func runSelfTest() {
-        guard !busy else { return }
+        guard !busy, !sharedState.busy else { return }
         busy = true
         selfTestButton.isEnabled = false
         launchButton.isEnabled = false
 
         let interpMode = applyRuntimeToggles()
         appendLog("[Launcher] Running complete system test...")
-        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { [weak self] _ in
+        sharedState.busy = true
+        isModalInPresentation = true
+        SystemQualification.run(state: sharedState, mode: interpMode, progress: { [weak self] phase in
+            self?.appendLog("[Test] " + phase)
+        }) { [weak self, state = sharedState] result in
+            state.busy = false
             guard let self = self else { return }
-            do {
-                let (url, summary) = try SystemQualification.run(state: self.sharedState, mode: interpMode)
+            self.busy = false
+            self.isModalInPresentation = false
+            self.selfTestButton.isEnabled = true
+            self.refreshDiagnostics()
+            switch result {
+            case .success((let url, let summary)):
                 self.appendLog(summary)
                 let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
                 share.popoverPresentationController?.sourceView = self.selfTestButton
                 share.popoverPresentationController?.sourceRect = self.selfTestButton.bounds
                 self.present(share, animated: true)
-            } catch { self.appendLog("System test report failed: " + error.localizedDescription) }
-            self.busy = false
-            self.selfTestButton.isEnabled = true
-            self.refreshDiagnostics()
+            case .failure(let error):
+                self.appendLog("System test report failed: " + error.localizedDescription)
+            }
         }
     }
 
     @objc private func launchGameTapped() {
-        guard !busy, let tmlDll = findTmlAssembly(), let contentDir = findTerrariaContent() else { return }
+        guard !busy, !sharedState.busy, let tmlDll = findTmlAssembly(), let contentDir = findTerrariaContent() else { return }
         busy = true
+        sharedState.busy = true
         selfTestButton.isEnabled = false
         launchButton.isEnabled = false
 
@@ -448,6 +457,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
                 self.hideStartupOverlay()
                 self.appendLog(error.localizedDescription)
                 self.busy = false
+                self.sharedState.busy = false
                 self.selfTestButton.isEnabled = true
                 self.refreshDiagnostics()
                 return
@@ -462,11 +472,21 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         let docsPath = docsDir.path
         let cachePath = cacheDir.path
 
-        updateStartupOverlay(title: "Launching tModLoader", detail: "Initializing CoreCLR & Metal...", progress: -1)
+        updateStartupOverlay(title: "Launching tModLoader", detail: "Initializing CoreCLR…", progress: -1)
         appendLog("[Launcher] Launching \(tmlDll.path) with Content=\(contentDir.path)")
 
-        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: false) { [weak self] _ in
-            guard let self = self else { return }
+        sharedState.prepareRuntime(mode: interpMode) { [weak self, state = sharedState] failure in
+            guard let self = self else { state.busy = false; return }
+            if let failure = failure {
+                self.hideStartupOverlay()
+                self.appendLog(failure)
+                self.busy = false
+                state.busy = false
+                self.selfTestButton.isEnabled = true
+                self.refreshDiagnostics()
+                return
+            }
+            self.updateStartupOverlay(title: "Launching tModLoader", detail: "Loading game assemblies and graphics…", progress: -1)
             tml_pocket_bridge_set_orientation(1)
             let rc = tml_ios_launch_game(
                 bundlePath,
@@ -482,6 +502,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
             let err = String(cString: tml_ios_last_error())
             self.appendLog("[Launcher] Game process exited with code \(rc). \(err)")
             self.busy = false
+            state.busy = false
             self.selfTestButton.isEnabled = true
             self.refreshDiagnostics()
         }

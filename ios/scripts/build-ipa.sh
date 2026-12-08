@@ -101,6 +101,7 @@ find "${APP_DIR}/ui" -name '*.map' -delete
 NOTICE_DIR="${APP_DIR}/Licenses"
 mkdir -p "${NOTICE_DIR}"
 cp LICENSE THIRD_PARTY_NOTICES.md "${NOTICE_DIR}/"
+cp android/native/mobile-terraria/third-party/pvrtc/LICENSE "${NOTICE_DIR}/PowerVR.txt"
 cp external/FNA3D/LICENSE "${NOTICE_DIR}/FNA3D.txt"
 cp external/FNA3D/MojoShader/LICENSE.txt "${NOTICE_DIR}/MojoShader.txt"
 cp external/FAudio/LICENSE "${NOTICE_DIR}/FAudio.txt"

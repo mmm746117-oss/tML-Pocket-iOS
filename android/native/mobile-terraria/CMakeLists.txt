@@ -54,6 +54,7 @@ endif()
 # feasibility build to compile/link the same conversion core without JNI.
 add_library(terraria_converter SHARED
     adpcm.cpp control_art.cpp converter.cpp fsb5.c lzx.cpp unity.cpp xnb.cpp
+    third-party/pvrtc/PVRTDecompress.cpp
     "${mobile_lz4_SOURCE_DIR}/lib/lz4.c"
 )
 if(ANDROID)

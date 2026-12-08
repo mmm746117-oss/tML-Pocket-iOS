@@ -38,7 +38,12 @@ int tml_ios_run_selftest(
     const char* app_bundle_dir,
     const char* docs_dir,
     const char* cache_dir,
-    int interp_mode);
+    int interp_mode,
+    int graphics);
+
+void tml_ios_runtime_checkpoint(const char* stage);
+
+int tml_ios_prepare_runtime(const char* app_bundle_dir, const char* docs_dir, const char* cache_dir, int interp_mode);
 
 int tml_ios_launch_game(
     const char* app_bundle_dir,

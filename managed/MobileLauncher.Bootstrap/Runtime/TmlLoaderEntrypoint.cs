@@ -53,6 +53,7 @@ public sealed class TmlLoaderEntrypoint
 
             if (useIosCecil)
             {
+                IosCheckpoint("game-prepare-cecil");
                 Console.WriteLine($"[MobileLauncher.Bootstrap] [1/4] Preparing iOS Cecil-patched assemblies (noJit={iosNoJit})...");
                 Console.Out.Flush();
                 iosAssembly = LoadIosSupportAssembly();
@@ -94,6 +95,7 @@ public sealed class TmlLoaderEntrypoint
                 }
             }
 
+            if (isIos) IosCheckpoint("game-load-assembly");
             Console.WriteLine($"[MobileLauncher.Bootstrap] [2/4] Loading tModLoader from {loadAssemblyPath}");
             Console.Out.Flush();
             Assembly assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(loadAssemblyPath);
@@ -104,11 +106,13 @@ public sealed class TmlLoaderEntrypoint
 
             if (!useIosCecil)
             {
+                if (isIos) IosCheckpoint("game-install-hooks");
                 Console.WriteLine("[MobileLauncher.Bootstrap] [3/4] Installing JIT compatibility hooks...");
                 Console.Out.Flush();
                 ApplyAndroidCompatibilityPatch(assembly);
             }
 
+            if (isIos) IosCheckpoint("game-platform-services");
             using var platformServices = useIosCecil ? null : AndroidPlatformServiceProxy.TryConfigure(assembly, androidBridge);
             using var mobilePatches = (IsMobileRuntime() && !useIosCecil) ? LoadBundledPatches(assembly, androidBridge) : null;
             using var gameplay = (IsMobileRuntime() && !useIosCecil) ? LoadBundledGameplay() : null;
@@ -125,6 +129,7 @@ public sealed class TmlLoaderEntrypoint
             Console.WriteLine($"[MobileLauncher.Bootstrap] [4/4] Invoking entry point {entryPoint.DeclaringType?.FullName}.{entryPoint.Name}...");
             Console.Out.Flush();
 
+            if (isIos) IosCheckpoint("game-invoke-entry");
             SynchronizationContext? previousSyncContext = isIos ? SynchronizationContext.Current : null;
             try
             {
@@ -173,6 +178,9 @@ public sealed class TmlLoaderEntrypoint
             throw new BootstrapStageException(BootstrapStage.Game, "tModLoader entry point failed.", exception.InnerException);
         }
     }
+
+    [DllImport("main", EntryPoint = "tml_ios_runtime_checkpoint")]
+    private static extern void IosCheckpoint([MarshalAs(UnmanagedType.LPUTF8Str)] string stage);
 
     private static IDisposable? LoadBundledPatches(Assembly game, IAndroidBridge bridge)
     {
