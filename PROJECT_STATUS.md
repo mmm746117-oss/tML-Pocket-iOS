@@ -1,36 +1,30 @@
 # iPad tModLoader qualification
 
-## Phase 1 — safe import and runtime baseline
+The target is sustained local Calamity gameplay on an iPad Air 5. No physical world session, Calamity load, save/reload or performance measurement has been recorded. Begin device testing with [the batched checklist](TEST_MATRIX.md).
 
-- Upstream already provides a native document picker, staged desktop Content ZIP import, official tModLoader release download, and a native CoreCLR/Metal/MonoMod self-test. See [iOS documentation](docs/ios-poc.md).
-- Installed App Store package inspection and native mobile conversion are unavailable. Do not attempt to bypass the iOS sandbox, store ownership, or DRM.
-- The iOS mobile card now explains this limitation and exposes a picker for already converted, authorized Content ZIPs only. A minimal XNB image-header preflight rejects obvious incompatible imports before replacing existing content. This is not a full manifest, provenance, or gameplay validation.
-- Host regression tests are run by the IPA build script; CI and device results remain pending.
+## Verified off device
 
-## Phase 2 — converter feasibility (not implemented)
+- Linux and macOS ran synthetic tests against the shared converter. The Apple job also linked its arm64 iOS library and inspected the Mach-O platform, symbols and dependencies. [Linux run](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47895758216) · [Apple run](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47895757984)
+- The managed launcher prepared the official v2025.12.3.0 assembly for the 1.4.4 line. Its release test compares the original and prepared installation-verifier instructions and tests reuse of the prepared assembly. The release targets Terraria 1.4.4.9. See [version evidence](COMPATIBILITY.md).
+- The importer stages selected folders or resource archives, checks 14,263 expected XNB/XACT paths and headers, and publishes a successful import with a same-volume directory swap. Both launch entry points repeat the inventory and mod-dependency checks. Actual asset contents and ownership need independent validation.
 
-The Android converter depends on a Unity bundle and resource stream, a version-specific inventory/texture layout, XACT metadata, target tML effects, generated UI textures, and Android-specific extraction/JNI/build glue. Its native converter core may be portable but the iOS game resource layout and authorized access are unverified. First obtain a user-authorized resource-only fixture or its non-proprietary format metadata, then establish format/profile compatibility, port the native library separately from Android JNI, and qualify output against a matching reference. Never commit or distribute game assets.
+## Open gates
 
-## Device gate (no game files needed)
+1. Run **Run Complete System Test** from the guest's iOS JIT sheet on the physical iPad. Export the result for each available runtime mode in a fresh process. Game files are optional for the initial report.
+2. Establish a supported installation-verification path for the owned edition. The upstream desktop verifier has no qualified iOS path. Earlier code that forced a GOG result on iOS was removed.
+3. Supply the format inventory from an authorized export before selecting a raw iOS conversion profile. Compare converted resources with owned desktop reference files, then exercise decoding, rendering and audio. The shipping converter entry point runs synthetic fixtures only.
+4. Verify vanilla world interaction and persistence before qualifying gameplay mods, Calamity or performance. [Test matrix](TEST_MATRIX.md) · [Known issues](KNOWN_ISSUES.md)
 
-Open the iOS JIT sheet, run Runtime & Metal Self-Test, export the report with device, RAM and JIT mode. Try the supported No-JIT mode separately if JIT is inactive. After runtime qualification and compatible authorized assets, test vanilla launch, world creation, save/reload, then small mods and Calamity. No claim of a successful gameplay launch yet.
+## Build history
 
-## Phase 2A — isolated Apple converter qualification
+| Incident | Observed result |
+| --- | --- |
+| Four early Apple jobs with no steps | Runner acquisition failure. The workflow offers alternate macOS runners. |
+| Apple converter run 4 | The Intel runner started. Vorbis configuration failed against the newer CMake policy. The workflow pins CMake 3.31.6. |
+| Apple converter run 5 | macOS host tests passed and the iOS library linked. The lipo inspection used the wrong argument order. |
+| [Apple converter run 6](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47892885681) | Host and iOS cross-link checks passed after the lipo correction. |
+| [IPA run 2](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47895935024) | The unsigned distribution candidate was built and ad-hoc signed. The verifier compared a lexical macOS temporary path with its resolved /private/var path and rejected a bundled dependency. |
+| [IPA run 3](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47947666519) | Portable tests passed. A newer candidate superseded the Apple job during packaging. |
+| [IPA run 4](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47948459711) | Portable qualification, Swift SDK type-check, real-release preparation, packaging and final IPA verification passed. [Download build 4](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47948459711/artifacts/16117008550). |
 
-The converter's C++ implementation is shared with Android; the Apple target omits JNI and the ELF-only linker flag. An independent CMake project compiles and links the core on macOS and arm64 iOS using the existing pinned dependency definitions. The macOS executable tests synthetic ADPCM, LZX, XNB output and fail-closed behavior for missing conversion profiles. The iOS gate checks the resulting Mach-O architecture, platform and exported test entry point; it does not execute iOS code.
-
-Run the workflow **Qualify Apple Mobile Converter**, or on a Mac run `bash ios/scripts/qualify-converter.sh`. No game assets are required. This is deliberately separate from the IPA build until the gate passes. Compilation, host execution and real device behavior are unverified until actual results arrive. Profile compatibility and authorized game asset acquisition are separate blockers.
-
-## CI runner incident — December 8, 2026
-
-Qualification runs #2 and #3 failed before runner acquisition; GitHub reported hosted macOS ARM64 capacity constraints. The qualification workflow now defaults to macos-15-intel, with alternate Intel/ARM64 labels selectable on manual dispatch. The script still cross-compiles for iOS arm64 and checks Mach-O architecture and platform. Intel host smoke tests do not replace physical iOS execution. No source compilation outcome has yet been established.
-
-## CI run #4 — legacy CMake dependency
-
-The Intel runner started successfully; CMake configuration failed at libvorbis's legacy minimum CMake policy. Qualification CI now pins CMake 3.31.6 in an isolated Python environment for both the host and iOS builds. No dependency source or target architecture changes. This addresses the observed configuration error; subsequent compilation and device compatibility remain unverified.
-
-## Qualification branch — December 8, 2026
-
-The 5a65ee0 build linked both the macOS and iOS converter. The host test passed and the job failed at the argument order for lipo. All four earlier jobs without steps reported runner acquisition failure in their check annotations; converter run #4 reached the source configure step and failed on legacy Vorbis CMake compatibility.
-
-[Apple converter run #6](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47892885681) passed on the Intel runner after correcting the inspection command. It checked iOS arm64, Mach-O platform, symbol and dependency paths. The Linux build, managed host, Cecil tests and React production build also passed locally. Recursive submodule initialization, including MojoShader, succeeded. See [IMPLEMENTATION_MASTER.md](IMPLEMENTATION_MASTER.md) for device and ownership gates and [BUILD_GUIDE.md](BUILD_GUIDE.md) for the candidate workflow.
+Build 4 is `tMLPocket-iOS-4-1-52a44089.ipa`. The workflow built PR merge commit `52a44089` from source head `34db7130`. GitHub reports SHA-256 `08732c078ff47094b413b3f1e14d6b162914bd07b66c5a4721c52af3700c1f64` for the outer Actions artifact ZIP and an expiry of December 22, 2026. The final verifier inspected arm64 iOS Mach-O images, deployment targets, dependency resolution, signatures, signed entitlements and required bundle files. LiveContainer installation and device execution remain unverified.

@@ -14,3 +14,9 @@ The Android README pairs 1.4.4.9 assets with tML 2026.09.3.1. The latter release
 [Selected release](https://github.com/tModLoader/tModLoader/releases/tag/v2025.12.3.0) · [Selected verifier](https://github.com/tModLoader/tModLoader/blob/v2025.12.3.0/patches/tModLoader/Terraria/ModLoader/Engine/InstallVerifier.cs) · [Later verifier](https://github.com/tModLoader/tModLoader/blob/v2026.09.3.1/patches/tModLoader/Terraria/ModLoader/Engine/InstallVerifier.cs) · [Calamity declaration](https://github.com/CalamityTeam/CalamityModPublic/blob/1.4.4/build.txt)
 
 For a legally exported resource-only folder, run `python3 ios/scripts/inspect-resource-folder.py FOLDER --platform ios --version VERSION` on Linux, Windows or macOS. The JSON contains recognized file-type counts, stream sizes and bounded UnityFS headers without asset bytes or source paths. Supply the reported game version from the owned game. Asset container version, product version, source platform and texture compatibility are distinct. An unknown header requires format analysis before a converter profile can be selected.
+
+With access to both an owned matching desktop Content folder and a converted folder, run the command below on Windows, Linux or macOS. Select stable, offline copies. The report lists missing, extra and byte-different XNB and XACT resources using relative paths, including effects files present in the reference. It compares all matching resource extensions in the supplied reference, independently of the launcher's baseline. A byte difference can reflect a different encoding. Rendering, audio playback and ownership require separate evidence. Exit codes are 0 for a byte match, 1 for differences and 2 for an input error.
+
+```sh
+python3 tools/compare_terraria_content.py OwnedContent ConvertedContent > comparison.json
+```
