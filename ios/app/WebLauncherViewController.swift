@@ -528,7 +528,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.data], asCopy: true)
             picker.delegate = self
             picker.presentationController?.delegate = self
-            picker.allowsMultipleSelection = (kind == "mod")
+            picker.allowsMultipleSelection = (kind == "mod" || kind == "terraria-external")
             present(picker, animated: true)
 
         case "import":

@@ -681,6 +681,10 @@ final class IosLauncherState {
         cancelFlag = false
 
         switch kind {
+        case "terraria-external":
+            // Keep unsupported source packages separate from installed Terraria content.
+            // Importing a file does not grant ownership or establish runtime compatibility.
+            try storeExternalTerrariaFiles(urls, progress: progress)
         case "tml":
             let url = urls[0]
             try extractArchive(url, to: tmlDir, mode: .tmodloader, label: "tModLoader", progress: progress)
@@ -743,6 +747,38 @@ final class IosLauncherState {
             throw NSError(domain: "tMLPocket", code: 3, userInfo: [NSLocalizedDescriptionKey: "Unsupported import kind on iOS: \(kind)"])
         }
         notifySnapshotChanged()
+    }
+
+    private func storeExternalTerrariaFiles(_ urls: [URL], progress: @escaping (String, Int) -> Void) throws {
+        let fm = FileManager.default
+        let imports = docsDir.appendingPathComponent("Imports", isDirectory: true)
+        try fm.createDirectory(at: imports, withIntermediateDirectories: true)
+        let id = UUID().uuidString
+        let staging = imports.appendingPathComponent(".partial-" + id, isDirectory: true)
+        let destination = imports.appendingPathComponent(id, isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        for (index, url) in urls.enumerated() {
+            if cancelFlag { throw ZipExtractor.ZipError.cancelled }
+            let name = url.lastPathComponent
+            progress("Copying " + name + " to Imports...", index * 100 / urls.count)
+            try withReadableFile(url) { readable in
+                let values = try readable.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true else {
+                    throw ZipExtractor.ZipError.invalidArchive("Select a regular file, not a folder or symbolic link.")
+                }
+                // Keep installer companions together; do not silently overwrite same-name files.
+                let target = staging.appendingPathComponent(name)
+                guard !fm.fileExists(atPath: target.path) else {
+                    throw ZipExtractor.ZipError.ioError("Duplicate filename: " + name)
+                }
+                try fm.copyItem(at: readable, to: target)
+            }
+        }
+        if cancelFlag { throw ZipExtractor.ZipError.cancelled }
+        try fm.moveItem(at: staging, to: destination)
+        appendLog("[Import] Saved external files in Imports/" + id + ". Not installed; format conversion and compatibility are unverified.")
+        progress("Files saved to Imports. Not installed.", 100)
     }
 
     private func extractArchive(

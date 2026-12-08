@@ -28,3 +28,8 @@ Qualification runs #2 and #3 failed before runner acquisition; GitHub reported h
 ## CI run #4 — legacy CMake dependency
 
 The Intel runner started successfully; CMake configuration failed at libvorbis's legacy minimum CMake policy. Qualification CI now pins CMake 3.31.6 in an isolated Python environment for both the host and iOS builds. No dependency source or target architecture changes. This addresses the observed configuration error; subsequent compilation and device compatibility remain unverified.
+
+
+## External file intake
+
+The iOS Games cards accept user-selected external files (including IPA, EXE and companion BIN files) through a separate multi-select Files picker. Files are copied as data into a unique Documents/Imports directory; they are not installed or executed, and the existing desktop Content import, preflight and store ownership rules are unchanged. Native conversion and Windows installer extraction remain unimplemented. Build and device testing pending.
