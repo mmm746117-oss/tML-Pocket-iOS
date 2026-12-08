@@ -37,3 +37,8 @@ The iOS Games cards accept user-selected external files (including IPA, EXE and 
 ## iOS import interaction regression follow-up
 
 Restored three-row edition cards; existing iOS import buttons now route selected files by extension. A single ZIP or supported Linux SH still enters validated desktop import; other files and multi-file batches are stored without installation. Picker requests have a longer timeout, detect an abandoned picker, and reject attempts to present over another native sheet. Success messages distinguish storage from installation. Actual iPad interaction and compilation need verification.
+
+
+## Host-side GOG preparation milestone
+
+Added a private, local Python utility that uses the installed innoextract CLI to unpack a legitimately obtained Windows offline installer (EXE or ZIP wrapper with companion BINs), or package an existing desktop installation. It outputs an atomic Content ZIP after minimal XNB image validation. Native diagnostics now handle multi-file selection and distinguish storage from extraction. Synthetic Python tests are added to the existing host content-import gate. No native iOS Inno extraction, IPA conversion, real installer verification or gameplay qualification is claimed.

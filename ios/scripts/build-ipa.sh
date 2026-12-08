@@ -20,6 +20,7 @@ TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "${TEST_DIR}"' EXIT
 xcrun --sdk macosx swiftc -o "${TEST_DIR}/content-tests" ios/app/ZipExtractor.swift ios/tests/ContentPreflightTests.swift
 "${TEST_DIR}/content-tests"
+python3 ios/tests/test_prepare_terraria_content.py
 
 echo "=== [1/6] Fetching .NET iOS ARM64 CoreCLR runtime ==="
 bash ios/scripts/fetch-ios-runtime.sh "${RUNTIME_STAGE}"

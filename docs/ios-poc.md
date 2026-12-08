@@ -67,3 +67,20 @@ This is the iOS (`arm64`, iOS 15+) port of **tML Pocket Launcher** for running *
 - Steam/GOG store downloaders and Steam Workshop integration are not yet wired on iOS (supply official tModLoader via the built-in GitHub release downloader or ZIP import, Terraria `Content` via ZIP import / Apple Files, and mods via `.tmod` import / Apple Files).
 - Touch controls & performance/fullscreen patches (`MobileLauncher.Patches.dll` / `MobileLauncher.Gameplay.dll`) are bundled automatically when CI fetches official tML compile-only references (JIT mode); UIKit touch controls render procedurally without requiring Android Terraria APK sprite extraction.
 - On devices without `com.apple.developer.kernel.increased-memory-limit` (e.g. free Apple ID sideloading), iOS Jetsam may cap RAM around ~1.4–2.5 GB; use **`Perf: Low-RAM`** and **`Scale: 80%` / `65%`** in the **`iOS JIT`** sheet (or Settings -> Managed Memory / Render Resolution) when testing modded setups.
+
+
+## GOG Windows offline installer preparation (local computer)
+
+This is a host-side extraction utility, not an on-device Windows installer runtime. On a trusted Windows, Linux or macOS computer, install Python 3 and a compatible version of [innoextract](https://constexpr.org/innoextract/), then run from the repository root:
+
+```sh
+python3 ios/scripts/prepare_terraria_content.py "/path/to/setup_terraria.exe" Terraria-Content.zip
+```
+
+Keep all companion BIN files alongside the EXE. A ZIP containing a single setup EXE and its companion BIN files is also supported; the utility extracts only those files before invoking innoextract. Unknown Inno Setup versions and checksum failures are rejected. If your installer is newer than the extractor supports, install your purchased game normally on Windows and use the installed directory instead:
+
+```sh
+python3 ios/scripts/prepare_terraria_content.py "/path/to/Terraria" Terraria-Content.zip
+```
+
+Transfer the generated ZIP privately to your iPad, then use Games > GOG > Import EXE / SH / ZIP. Only desktop Content files are included; the utility neither executes the installer nor uploads game files. It checks XNB image headers, not the exact Terraria version or complete tModLoader asset requirements. Use the Terraria version required by your installed tML release (the original project qualified 1.4.4.9). Raw IPA conversion and native iOS Inno Setup extraction remain separate unfinished work.
