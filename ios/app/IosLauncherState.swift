@@ -970,6 +970,20 @@ final class IosLauncherState {
         docsDir.appendingPathComponent("Imports/TerrariaMobile", isDirectory: true)
     }
 
+    // Only remove the dedicated mobile import, never desktop resources or userdata.
+    func removeMobileTerrariaResources() throws {
+        guard !busy else {
+            throw ZipExtractor.ZipError.ioError("Wait for the current operation to finish.")
+        }
+        let fm = FileManager.default
+        let target = preparedMobileDir
+        if fm.fileExists(atPath: target.path) {
+            try fm.removeItem(at: target)
+        }
+        appendLog("[Import] Removed mobile Terraria resources; desktop installation and userdata retained.")
+        notifySnapshotChanged()
+    }
+
     private func mobileSoundEffectCount() -> Int {
         mobilePreparationReport("preparation.json")["soundEffects"] as? Int ?? 0
     }
