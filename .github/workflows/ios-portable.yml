@@ -35,7 +35,11 @@ jobs:
       - run: cmake -S ios/qualification -B build/portable -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/portable --parallel 4
       - run: ctest --test-dir build/portable --output-on-failure --output-junit converter-tests.xml
-      - run: dotnet run --project managed/MobileLauncher.Ios.Tests -c Release
+      - name: Verify No-JIT preparation and native input frame handoff
+        run: |
+          mkdir -p build/input-tests
+          cc -std=c11 -Wall -Wextra -Werror -shared -fPIC managed/MobileLauncher.Ios.Tests/native-input-shim.c -o build/input-tests/libinput-shim.so
+          dotnet run --project managed/MobileLauncher.Ios.Tests -c Release -- --native-input-shim build/input-tests/libinput-shim.so
       - run: dotnet run --project managed/MobileLauncher.Bootstrap.Tests -c Release
       - run: dotnet run --project managed/MobileLauncher.Host.Tests -c Release
       - name: Verify the real managed preparation handoff
@@ -56,6 +60,14 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pthread -Iios/tests/stubs -Iios/native/include ios/tests/RuntimeProfileTests.cpp -ldl -o "$RUNNER_TEMP/tml-runtime-profile-tests"
           "$RUNNER_TEMP/tml-runtime-profile-tests"
+      - name: Verify native software keyboard request handling
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -Iios/native/include ios/tests/KeyboardRequestTests.cpp -o "$RUNNER_TEMP/tml-keyboard-request-tests"
+          "$RUNNER_TEMP/tml-keyboard-request-tests"
+      - name: Verify direct touch coordinates and frame delivery
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Iios/tests/native-input-shims ios/tests/TouchInputTests.c -o "$RUNNER_TEMP/tml-touch-input-tests"
+          "$RUNNER_TEMP/tml-touch-input-tests"
       - run: npm ci && npm run build
         working-directory: ui/launcher
       - uses: actions/upload-artifact@v4

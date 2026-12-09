@@ -457,10 +457,11 @@ void configure_common_env(
     setenv("FNA3D_FORCE_DRIVER", "Metal", 1);
     setenv("SDL_GPU_DRIVER", "metal", 1);
     setenv("FNA3D_MOJOSHADER_PROFILE", "metal", 1);
-    // Enable SDL touch-to-mouse whenever MobileLauncher.Gameplay is inactive (Cecil mode or unbundled)
-    // so direct menu/inventory/world taps always work alongside our native UIKit touch overlay.
+    // Cecil mode routes direct touches through the native overlay and retains
+    // quick taps until the game polls them. SDL synthesis would duplicate those
+    // clicks. Only an unbundled, non-Cecil launch needs SDL's fallback.
     bool has_gameplay = fs::exists(app_bundle_dir + "/launcher/MobileLauncher.Gameplay.dll", ec);
-    bool use_touch_mouse = use_cecil_patcher(interp_mode) || !has_gameplay;
+    bool use_touch_mouse = !use_cecil_patcher(interp_mode) && !has_gameplay;
     setenv("SDL_TOUCH_MOUSE_EVENTS", use_touch_mouse ? "1" : "0", 1);
     setenv("SDL_MOUSE_TOUCH_EVENTS", "0", 1);
     setenv("SDL_RETURN_KEY_HIDES_IME", "1", 1);

@@ -11,6 +11,15 @@ Directory.CreateDirectory(tempRoot);
 
 try
 {
+    string? releaseAssembly = null;
+    for (int i = 0; i < args.Length; i += 2)
+    {
+        if (i + 1 == args.Length)
+            throw new ArgumentException("Expected --release-assembly PATH and/or --native-input-shim PATH");
+        if (args[i] == "--release-assembly") releaseAssembly = args[i + 1];
+        else if (args[i] == "--native-input-shim") InputBridgeTests.LoadNativeShim(args[i + 1]);
+        else throw new ArgumentException("Unknown argument: " + args[i]);
+    }
     TestRuntimeProfileRejection();
     TestRuntimeCompatibility();
     TestManagedHookSlotBasics();
@@ -18,12 +27,7 @@ try
     InstallVerifierTests.Run(tempRoot);
     TestPreparationFailureRecovery(tempRoot);
     TestPreparationLibrarySnapshot(tempRoot);
-    if (args.Length != 0)
-    {
-        if (args.Length != 2 || args[0] != "--release-assembly")
-            throw new ArgumentException("Expected --release-assembly PATH");
-        TestReleasePreparation(args[1], tempRoot);
-    }
+    if (releaseAssembly is not null) TestReleasePreparation(releaseAssembly, tempRoot);
     Console.WriteLine("ALL iOS NO-JIT TESTS PASSED.");
     return 0;
 }
@@ -141,6 +145,7 @@ static void TestReleasePreparation(string source, string tempRoot)
     Assert(original.SequenceEqual(File.ReadAllBytes(source)), "Preparation must preserve the official source assembly");
     var repeat = IosNoJitPatcher.PrepareCachedAssemblies(source, cache, AppContext.BaseDirectory);
     Assert(repeat.CacheHit, "Prepared release must be reused on the second launch");
+    InputBridgeTests.AssertReleaseInput(source, prepared.PatchedTmlPath);
     Console.WriteLine($"[PASS] Official release prepared, Windows profile adapted, upstream hash checks retained, cache reused ({prepared.AppliedPatches} patches)");
 }
 
@@ -435,6 +440,7 @@ static void TestCecilPatcherEndToEnd(string tempRoot)
         VerifyDetourCtorSuppressesFinalizer(detourAsm, "MonoMod.RuntimeDetour.ILHook");
         VerifyDetourCtorSuppressesFinalizer(detourAsm, "MonoMod.RuntimeDetour.NativeHook");
 
+        InputBridgeTests.Run(tmlAsm);
         Console.WriteLine("[PASS] TestCecilPatcherEndToEnd");
     }
     finally
@@ -857,6 +863,8 @@ static void CreateFixtureTModLoader(string outputPath)
 
     // Main: SetDisplayMode, LoadContent, SkipAssemblyLoad, CaptureModeDisabled, WaveQuality, maxScreenW/H, tile, SampleHookable, UnpreparedMethod
     var main = AddType(mod, "Terraria", "Main");
+    foreach (string field in new[] { "gameMenu", "inFancyUI", "playerInventory", "drawingPlayerChat", "editSign", "editChest" })
+        main.Fields.Add(new FieldDefinition(field, Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, mod.TypeSystem.Boolean));
     main.Fields.Add(new FieldDefinition("SkipAssemblyLoad", Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, mod.TypeSystem.Boolean));
     main.Fields.Add(new FieldDefinition("CaptureModeDisabled", Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, mod.TypeSystem.Boolean));
     main.Fields.Add(new FieldDefinition("WaveQuality", Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, mod.TypeSystem.Int32));
@@ -904,6 +912,7 @@ static void CreateFixtureTModLoader(string outputPath)
 
     // PlayerInput.MouseInput
     var playerInput = AddType(mod, "Terraria.GameInput", "PlayerInput");
+    playerInput.Fields.Add(new FieldDefinition("WritingText", Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, mod.TypeSystem.Boolean));
     var mouseInput = new MethodDefinition("MouseInput", Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Static, mod.TypeSystem.Void);
     mouseInput.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Ret));
     playerInput.Methods.Add(mouseInput);

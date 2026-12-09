@@ -41,6 +41,14 @@ set(SDL_VIDEO_OPENGL_EGL OFF CACHE BOOL "" FORCE)
 set(SDL_HIDAPI_LIBUSB OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(SDL3)
 
+# Source overrides and restored FetchContent trees can bypass PATCH_COMMAND.
+# Reapply the idempotent UIKit patch before compiling the required focus exports.
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchSdl3Ios.cmake"
+    WORKING_DIRECTORY "${SDL3_SOURCE_DIR}"
+    COMMAND_ERROR_IS_FATAL ANY
+)
+
 # Export internal SDL3 keyboard/mouse state injection for iOS No-JIT virtual touch controls.
 target_sources(SDL3-shared PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/ios_sdl_input.c")
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/ios_sdl_input.c" PROPERTIES SKIP_PRECOMPILE_HEADERS 1)

@@ -100,6 +100,12 @@ void tml_pocket_managed_log(int priority, const char* message);
 // Returns 1 when attached/applied, 0 when the SDL window is not ready yet.
 int tml_ios_set_nojit_touch_scene(int scene);
 
+// Publish queued native touch input immediately before the game's mouse poll.
+void tml_ios_begin_touch_frame(void);
+
+// Toggle the software keyboard using its actual UIKit visibility/focus state.
+void tml_ios_toggle_keyboard(void);
+
 #ifdef __cplusplus
 }
 #endif

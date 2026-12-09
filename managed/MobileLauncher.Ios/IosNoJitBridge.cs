@@ -55,6 +55,7 @@ public static class IosNoJitBridge
     private static int _lastTouchScene = -2;
     private static bool _lastWritingText;
     private static bool _nativeOverlayUnavailable;
+    private static bool _nativeTouchFrameUnavailable;
 
     public static void Configure(
         string contentRoot,
@@ -85,6 +86,8 @@ public static class IosNoJitBridge
         _pumpFrameCounter = 0;
         _lastTouchScene = -2;
         _lastWritingText = false;
+        _nativeOverlayUnavailable = false;
+        _nativeTouchFrameUnavailable = false;
     }
 
     public static void SetHideStartupStatus(Action? hideStartupStatus)
@@ -307,6 +310,11 @@ public static class IosNoJitBridge
     public static void PumpEvents()
     {
         _pumpEvents?.Invoke();
+
+        // UIKit may deliver both ends of a quick tap while pumping its run loop.
+        // Publish one native touch transition per game update before MouseInput
+        // reads SDL state, so a press survives at least one input snapshot.
+        BeginNativeTouchFrame();
 
         // Sync native UIKit No-JIT touch overlay scene & software keyboard every ~6 frames.
         if ((_pumpFrameCounter++ % 6) != 0)
@@ -602,6 +610,29 @@ public static class IosNoJitBridge
             return false;
         }
     }
+
+    private static void BeginNativeTouchFrame()
+    {
+        if (_nativeTouchFrameUnavailable)
+        {
+            return;
+        }
+        try
+        {
+            NativeBeginTouchFrame();
+        }
+        catch (DllNotFoundException)
+        {
+            _nativeTouchFrameUnavailable = true;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _nativeTouchFrameUnavailable = true;
+        }
+    }
+
+    [DllImport("main", EntryPoint = "tml_ios_begin_touch_frame", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void NativeBeginTouchFrame();
 
     [DllImport("main", EntryPoint = "tml_ios_set_nojit_touch_scene")]
     private static extern int NativeSetNoJitTouchScene(int scene);

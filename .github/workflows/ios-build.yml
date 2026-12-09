@@ -146,7 +146,10 @@ jobs:
 
       - name: Verify release preparation and original installation verifier
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.fetch_tml_references != false }}
-        run: dotnet run --project managed/MobileLauncher.Ios.Tests -c Release -- --release-assembly build/game-references/tModLoader.dll
+        run: |
+          mkdir -p build/input-tests
+          cc -std=c11 -Wall -Wextra -Werror -dynamiclib managed/MobileLauncher.Ios.Tests/native-input-shim.c -o build/input-tests/libinput-shim.dylib
+          dotnet run --project managed/MobileLauncher.Ios.Tests -c Release -- --release-assembly build/game-references/tModLoader.dll --native-input-shim build/input-tests/libinput-shim.dylib
 
       - name: Verify the real launcher preparation path with the release package
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.fetch_tml_references != false }}
@@ -165,6 +168,16 @@ jobs:
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror -pthread -Iios/tests/stubs -Iios/native/include ios/tests/RuntimeProfileTests.cpp -o "$RUNNER_TEMP/tml-runtime-profile-tests"
           "$RUNNER_TEMP/tml-runtime-profile-tests"
+
+      - name: Verify native software keyboard request handling
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -Iios/native/include ios/tests/KeyboardRequestTests.cpp -o "$RUNNER_TEMP/tml-keyboard-request-tests"
+          "$RUNNER_TEMP/tml-keyboard-request-tests"
+
+      - name: Verify direct touch coordinates and frame delivery
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Iios/tests/native-input-shims ios/tests/TouchInputTests.c -o "$RUNNER_TEMP/tml-touch-input-tests"
+          "$RUNNER_TEMP/tml-touch-input-tests"
 
       - name: Build unsigned iOS IPA
         env:

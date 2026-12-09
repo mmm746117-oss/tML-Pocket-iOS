@@ -95,6 +95,26 @@ void verify_profile(const std::string& bundle, int mode, const std::string& nati
     require(std::count(loads.begin(), loads.end(), native + "/libcoreclr.dylib") == 1,
         "The selected CoreCLR was not loaded exactly once");
 }
+
+void verify_touch_routing(const std::string& bundle, const std::string& root) {
+    const auto gameplay = bundle + "/launcher/MobileLauncher.Gameplay.dll";
+    for (bool bundled : {false, true}) {
+        if (bundled) write_fixture(gameplay);
+        else fs::remove(gameplay);
+        for (int nativeHooks : {0, 1}) {
+            setenv("TML_IOS_NATIVE_MONOMOD", nativeHooks ? "1" : "0", 1);
+            for (int mode : {0, 3}) {
+                configure_common_env(bundle, root + "/Documents", root + "/Caches", mode);
+                const bool expectsSdlFallback = mode == 0 && nativeHooks == 1 && !bundled;
+                require(std::string(getenv("SDL_TOUCH_MOUSE_EVENTS")) == (expectsSdlFallback ? "1" : "0"),
+                    "Touch routing duplicates native input or disables the unbundled SDL fallback");
+                require(std::string(getenv("SDL_MOUSE_TOUCH_EVENTS")) == "0",
+                    "Physical mouse input must not synthesize touch controls");
+            }
+        }
+    }
+    unsetenv("TML_IOS_NATIVE_MONOMOD");
+}
 }
 
 static void* test_dlopen(const char* path, int) {
@@ -125,6 +145,8 @@ int main() {
             write_fixture(profile.bcl_directory + "/System.Private.CoreLib.dll");
             write_fixture(profile.bcl_directory + "/System.Runtime.dll");
         }
+
+        verify_touch_routing(bundle, root);
 
         verify_profile(bundle, 3, bundle + "/Frameworks/Interpreter", bundle + "/runtime/interpreter/bcl");
         verify_profile(bundle, 0, bundle + "/Frameworks", bundle + "/runtime/bcl");

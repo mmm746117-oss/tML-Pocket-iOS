@@ -8,6 +8,14 @@ Use LiveContainer's documented JIT support for your OS and signing setup. A sepa
 
 **Game files.** In Games, expand the tModLoader release catalog and select the iOS qualification baseline, v2025.12.3.0. Under **Desktop Terraria**, choose **Import Steam ZIP** or **Import GOG / local ZIP** for your purchased edition. Use your complete Windows Terraria 1.4.4.9 installation ZIP, including `Terraria.exe` and `Content`. Nested installation folders are detected automatically; the executable is preserved and checked as a file without running it. A Content-only import does not provide the executable required by installation verification. The native diagnostics sheet also has an import button. You can import the official tModLoader release ZIP manually, which leaves its catalog tag unverified. Use Files import for trusted .tmod packages. Keep the original files. Upstream executable verification and a physical game session are still required after Content validation. [Official qualification release](https://github.com/tModLoader/tModLoader/releases/tag/v2025.12.3.0) · [Compatibility](COMPATIBILITY.md) · [Test matrix](TEST_MATRIX.md)
 
+## Touch and keyboard in No-JIT mode
+
+Tap menu entries or inventory items directly. Dragging moves the pointer with the finger. The native overlay keeps short presses available until the game reads its input, including at slower interpreter frame rates. In a world, use the movement stick and action buttons together; **Pad** toggles the movement/action pad and **Inv** opens the inventory.
+
+Select a text field, such as a character or world name, before typing. **KB** in the upper right opens or dismisses the iPad keyboard. Text uses tModLoader's existing SDL/FNA input path. Automatic keyboard requests still follow the game's text-entry focus. Test typing, Backspace, dismissal and reopening on the device; a successful IPA build alone does not establish keyboard behavior in a LiveContainer session.
+
+The input update uses the existing installation and saves. It does not require reimporting the desktop Terraria ZIP or the mobile IPA resources. Use the touch and keyboard rows in [TEST_MATRIX.md](TEST_MATRIX.md) to record the physical result.
+
 ## Managing imported Terraria resources
 
 **Games → Terraria** shows the desktop import source, selected Content path, and Windows executable found beside it. A versioned `Terraria_v1.4.4.9.exe` copy can be selected by tModLoader's verifier after an earlier successful verification. The presence indicators are discovery results; complete resource checks and the original upstream executable hashes are verified during launch.

@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #include <SDL3/SDL.h>
 #include "ios_host.h"
+#include "ios_touch_input_state.h"
 #include <cmath>
 
 extern "C" {
@@ -8,7 +9,14 @@ void TML_SDL_SendKey(int scancode, int down);
 void TML_SDL_SendMouseButton(int button, int down);
 void TML_SDL_SendMouseWheel(float y);
 void TML_SDL_MovePointerNormalized(float normX, float normY);
-int tml_pocket_bridge_set_ime_visible(int visible);
+void TML_SDL_MoveTouchPointerNormalized(float normX, float normY);
+void TML_SDL_SendTouchPointer(int down, float normX, float normY);
+void TML_SDL_CancelTouchPointer(void);
+void TML_SDL_CancelMouseButton(int button);
+void TML_SDL_CancelKey(int scancode);
+void TML_SDL_ResetTouchInput(void);
+void TML_SDL_BeginTouchFrame(void);
+void tml_ios_toggle_keyboard(void);
 }
 
 namespace {
@@ -62,6 +70,7 @@ UIWindow* find_sdl_uiwindow() {
 @property (nonatomic, assign) BOOL heldUp;
 @property (nonatomic, assign) BOOL heldDown;
 - (void)releaseAll;
+- (void)cancelAll;
 @end
 
 @implementation TmlVirtualStickView
@@ -73,6 +82,7 @@ UIWindow* find_sdl_uiwindow() {
         self.layer.borderWidth = 1.5;
         self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
         self.userInteractionEnabled = YES;
+        self.multipleTouchEnabled = YES;
 
         CGFloat knobSize = 52.0;
         _knobView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, knobSize, knobSize)];
@@ -124,6 +134,14 @@ UIWindow* find_sdl_uiwindow() {
     [self setKey:kKeyS flag:&_heldDown value:NO];
 }
 
+- (void)cancelAll {
+    [self releaseAll];
+    const int keys[] = {kKeyA, kKeyD, kKeyW, kKeyS};
+    for (int key : keys) {
+        TML_SDL_CancelKey(key);
+    }
+}
+
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
     if (self.activeTouch) return;
     self.activeTouch = touches.anyObject;
@@ -146,7 +164,7 @@ UIWindow* find_sdl_uiwindow() {
 
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
     if (self.activeTouch && [touches containsObject:self.activeTouch]) {
-        [self releaseAll];
+        [self cancelAll];
     }
 }
 
@@ -162,6 +180,7 @@ UIWindow* find_sdl_uiwindow() {
 @property (nonatomic, assign) BOOL pressed;
 - (instancetype)initWithFrame:(CGRect)frame title:(NSString*)title scancode:(int)scancode;
 - (void)releaseState;
+- (void)cancelState;
 @end
 
 @implementation TmlTouchButtonView
@@ -174,6 +193,7 @@ UIWindow* find_sdl_uiwindow() {
         self.layer.borderWidth = 1.25;
         self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.32].CGColor;
         self.userInteractionEnabled = YES;
+        self.multipleTouchEnabled = YES;
 
         _titleLabel = [[UILabel alloc] initWithFrame:self.bounds];
         _titleLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -223,6 +243,15 @@ UIWindow* find_sdl_uiwindow() {
     }
 }
 
+- (void)cancelState {
+    [self releaseState];
+    if (self.aimAndUse) {
+        TML_SDL_CancelMouseButton(1);
+    } else if (self.scancode > 0) {
+        TML_SDL_CancelKey(self.scancode);
+    }
+}
+
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
     if (self.activeTouch) return;
     self.activeTouch = touches.anyObject;
@@ -256,13 +285,14 @@ UIWindow* find_sdl_uiwindow() {
 
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
     if (self.activeTouch && [touches containsObject:self.activeTouch]) {
-        [self releaseState];
+        [self cancelState];
     }
 }
 
 @end
 
-// Transparent full-screen container that passes all non-control touches through to SDL.
+// Direct UIKit surface input and independent virtual controls. Hardware mouse
+// events still reach SDL; direct touches are never also synthesized by SDL.
 @interface TmlNoJitTouchOverlay : UIView
 @property (nonatomic, strong) TmlVirtualStickView* moveStick;
 @property (nonatomic, strong) TmlTouchButtonView* jumpBtn;
@@ -277,7 +307,8 @@ UIWindow* find_sdl_uiwindow() {
 @property (nonatomic, strong) TmlTouchButtonView* padToggleBtn;
 @property (nonatomic, assign) int scene;
 @property (nonatomic, assign) BOOL padHiddenByUser;
-@property (nonatomic, assign) BOOL keyboardOpen;
+@property (nonatomic, strong) UITouch* pointerTouch;
+@property (nonatomic, assign) CGSize lastSurfaceSize;
 - (void)applyScene:(int)scene;
 - (void)releaseAllControls;
 @end
@@ -313,11 +344,7 @@ UIWindow* find_sdl_uiwindow() {
         __weak typeof(self) weakSelf = self;
         _kbBtn = [[TmlTouchButtonView alloc] initWithFrame:CGRectMake(0, 0, 40, 32) title:@"KB" scancode:0];
         _kbBtn.layer.cornerRadius = 10;
-        _kbBtn.onTap = ^{
-            SDL_Window* win = find_sdl_window();
-            BOOL active = win != nullptr && SDL_TextInputActive(win);
-            tml_pocket_bridge_set_ime_visible(active ? 0 : 1);
-        };
+        _kbBtn.onTap = ^{ tml_ios_toggle_keyboard(); };
 
         _padToggleBtn = [[TmlTouchButtonView alloc] initWithFrame:CGRectMake(0, 0, 46, 32) title:@"Pad" scancode:0];
         _padToggleBtn.layer.cornerRadius = 10;
@@ -332,18 +359,110 @@ UIWindow* find_sdl_uiwindow() {
                             _hotbarPrevBtn, _hotbarNextBtn, _invBtn, _kbBtn, _padToggleBtn]) {
             [self addSubview:v];
         }
+        [[NSNotificationCenter defaultCenter] addObserver:self
+            selector:@selector(applicationInterrupted:) name:UIApplicationWillResignActiveNotification object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+            selector:@selector(applicationInterrupted:) name:UIApplicationDidEnterBackgroundNotification object:nil];
         [self updateVisibility];
     }
     return self;
 }
 
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)applicationInterrupted:(NSNotification*)notification {
+    [self releaseAllControls];
+}
+
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
     UIView* hit = [super hitTest:point withEvent:event];
-    return (hit == self) ? nil : hit;
+    if (hit != self) {
+        return hit;
+    }
+    if (event && event.type != UIEventTypeTouches) {
+        return nil;
+    }
+    if (@available(iOS 13.4, *)) {
+        for (UITouch* touch in event.allTouches) {
+            if (touch.type == UITouchTypeIndirectPointer) {
+                return nil;
+            }
+        }
+    }
+    return self;
+}
+
+- (TmlTouchPoint)pointForTouch:(UITouch*)touch {
+    // Convert into the rendered SDL view, not the safe-area control layout.
+    // UIKit points -> normalized surface -> SDL logical window coordinates;
+    // FNA alone scales the result to its backbuffer (Retina/render scale).
+    UIView* surface = self.window.rootViewController.view;
+    if (!surface) {
+        return (TmlTouchPoint){0};
+    }
+    CGPoint point = [touch locationInView:surface];
+    return tml_touch_normalize((float)(point.x - surface.bounds.origin.x),
+        (float)(point.y - surface.bounds.origin.y),
+        (float)surface.bounds.size.width, (float)surface.bounds.size.height);
+}
+
+- (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (self.pointerTouch) {
+        return;
+    }
+    UITouch* first = nil;
+    for (UITouch* touch in touches) {
+        if ((touch.type == UITouchTypeDirect || touch.type == UITouchTypePencil) &&
+            (!first || touch.timestamp < first.timestamp)) {
+            first = touch;
+        }
+    }
+    if (!first) {
+        return;
+    }
+    TmlTouchPoint point = [self pointForTouch:first];
+    if (point.valid) {
+        self.pointerTouch = first;
+        TML_SDL_SendTouchPointer(1, point.x, point.y);
+    }
+}
+
+- (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (self.pointerTouch && [touches containsObject:self.pointerTouch]) {
+        TmlTouchPoint point = [self pointForTouch:self.pointerTouch];
+        if (point.valid) {
+            TML_SDL_MoveTouchPointerNormalized(point.x, point.y);
+        }
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (self.pointerTouch && [touches containsObject:self.pointerTouch]) {
+        TmlTouchPoint point = [self pointForTouch:self.pointerTouch];
+        if (point.valid) {
+            TML_SDL_SendTouchPointer(0, point.x, point.y);
+        } else {
+            TML_SDL_CancelTouchPointer();
+        }
+        self.pointerTouch = nil;
+    }
+}
+
+- (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (self.pointerTouch && [touches containsObject:self.pointerTouch]) {
+        self.pointerTouch = nil;
+        TML_SDL_CancelTouchPointer();
+    }
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
+    if (!CGSizeEqualToSize(self.lastSurfaceSize, self.bounds.size)) {
+        [self releaseAllControls];
+        self.lastSurfaceSize = self.bounds.size;
+    }
     UIEdgeInsets safe = self.safeAreaInsets;
     CGFloat w = self.bounds.size.width;
     CGFloat h = self.bounds.size.height;
@@ -360,19 +479,24 @@ UIWindow* find_sdl_uiwindow() {
     self.healBtn.frame = CGRectMake(rightX - 126.0, bottomY - 144.0, 52.0, 52.0);
     self.smartBtn.frame = CGRectMake(rightX - 186.0, bottomY - 134.0, 52.0, 52.0);
 
-    // Compact top-right utility bar.
+    // Keep all utility controls at least 44 points high for direct touch.
     CGFloat x = rightX;
-    x -= 40.0; self.kbBtn.frame = CGRectMake(x, topY, 40.0, 32.0);
-    x -= 52.0; self.padToggleBtn.frame = CGRectMake(x, topY, 46.0, 32.0);
-    x -= 52.0; self.invBtn.frame = CGRectMake(x, topY, 46.0, 32.0);
-    x -= 46.0; self.hotbarNextBtn.frame = CGRectMake(x, topY, 40.0, 32.0);
-    x -= 44.0; self.hotbarPrevBtn.frame = CGRectMake(x, topY, 40.0, 32.0);
+    x -= 44.0; self.kbBtn.frame = CGRectMake(x, topY, 44.0, 44.0);
+    x -= 52.0; self.padToggleBtn.frame = CGRectMake(x, topY, 46.0, 44.0);
+    x -= 52.0; self.invBtn.frame = CGRectMake(x, topY, 46.0, 44.0);
+    x -= 50.0; self.hotbarNextBtn.frame = CGRectMake(x, topY, 44.0, 44.0);
+    x -= 50.0; self.hotbarPrevBtn.frame = CGRectMake(x, topY, 44.0, 44.0);
 }
 
 - (void)releaseAllControls {
-    [self.moveStick releaseAll];
-    for (TmlTouchButtonView* btn in @[self.jumpBtn, self.useBtn, self.grappleBtn, self.healBtn, self.smartBtn, self.invBtn]) {
-        [btn releaseState];
+    self.pointerTouch = nil;
+    // Clear all native owners first; per-view visual cleanup cannot resurrect
+    // a pending press from another control while the overlay is being removed.
+    TML_SDL_ResetTouchInput();
+    [self.moveStick cancelAll];
+    for (TmlTouchButtonView* btn in @[self.jumpBtn, self.useBtn, self.grappleBtn, self.healBtn, self.smartBtn,
+                                     self.invBtn, self.hotbarPrevBtn, self.hotbarNextBtn, self.kbBtn, self.padToggleBtn]) {
+        [btn cancelState];
     }
 }
 
@@ -402,6 +526,7 @@ UIWindow* find_sdl_uiwindow() {
     if (self.scene == scene) {
         return;
     }
+    [self releaseAllControls];
     self.scene = scene;
     [self updateVisibility];
 }
@@ -428,6 +553,7 @@ static int apply_touch_scene_on_main(int scene) {
         g_overlay = [[TmlNoJitTouchOverlay alloc] initWithFrame:win.bounds];
         [win addSubview:g_overlay];
     } else if (g_overlay.superview != win) {
+        [g_overlay releaseAllControls];
         [g_overlay removeFromSuperview];
         g_overlay.frame = win.bounds;
         [win addSubview:g_overlay];
@@ -441,6 +567,12 @@ static int apply_touch_scene_on_main(int scene) {
 }
 
 extern "C" {
+
+__attribute__((visibility("default"))) void tml_ios_begin_touch_frame(void) {
+    if (g_overlay) {
+        TML_SDL_BeginTouchFrame();
+    }
+}
 
 __attribute__((visibility("default"))) int tml_ios_set_nojit_touch_scene(int scene) {
     if ([NSThread isMainThread]) {

@@ -134,6 +134,15 @@ with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(sys.argv[1]) as ipa:
                    "tml_ios_prune_preparation_caches"):
         need(re.search(r"\b_" + re.escape(symbol) + r"$", exports, re.MULTILINE),
              f"Missing managed preparation export: {symbol}")
+    for symbol in ("tml_ios_set_nojit_touch_scene", "tml_ios_begin_touch_frame", "tml_ios_toggle_keyboard"):
+        need(re.search(r"\b_" + re.escape(symbol) + r"$", exports, re.MULTILINE),
+             f"Missing native input export: {symbol}")
+    sdl_exports = run("xcrun", "nm", "-gU", str(libs / "libSDL3.dylib"))
+    for symbol in ("TML_SDL_BeginTouchFrame", "tml_ios_sdl_text_input_focused",
+                   "tml_ios_sdl_set_text_input_focused"):
+        need(re.search(r"\b_" + re.escape(symbol) + r"$", sdl_exports, re.MULTILINE),
+             f"Missing SDL input implementation: {symbol}")
+    print("Verified packaged native touch frame and software keyboard exports")
     for image in [app / info["CFBundleExecutable"], *sorted(libs.rglob("*.dylib"))]:
         need(run("xcrun", "lipo", str(image), "-archs") == "arm64", f"Unexpected architecture in {image.name}")
         platform = run("xcrun", "vtool", "-show-build", str(image))
