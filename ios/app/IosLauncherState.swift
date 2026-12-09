@@ -1564,8 +1564,12 @@ final class IosLauncherState {
             interpMode = 3
         case "jit":
             interpMode = jitActive ? 0 : 3
-        default: // "auto" — automatically use RyuJIT whenever StikDebug/TrollStore JIT is active.
-            interpMode = jitActive ? 0 : 3
+        default:
+            let previousJitFailed = tml_ios_previous_jit_startup_incomplete(docsDir.path) != 0
+            interpMode = jitActive && !previousJitFailed ? 0 : 3
+            if jitActive && previousJitFailed {
+                appendLog("[Launcher] Automatic mode is using the interpreter because the previous JIT startup did not complete. Select JIT explicitly in a fresh process to retry.")
+            }
         }
         let scalePct = (prefs["renderResolutionPercent"] as? Int) ?? 100
         let fixed1080p = (prefs["fixed1080p"] as? Bool) ?? false

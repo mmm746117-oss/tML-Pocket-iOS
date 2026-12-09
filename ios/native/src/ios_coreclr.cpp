@@ -11,6 +11,7 @@
 #include <mach/mach.h>
 #include <mach/arm/thread_status.h>
 #include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 #endif
 #include <cstdint>
 #include <ctime>
@@ -21,6 +22,7 @@
 #include <strings.h>
 #include <dlfcn.h>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <memory>
 #include <pthread.h>
@@ -152,6 +154,33 @@ void begin_startup_trace(int interp_mode) {
     }
 }
 
+// Use the last isolated JIT trace to avoid repeated Automatic-mode startup
+// crashes. Only a completed native initialization clears the failure; explicit
+// JIT selection is still a deliberate retry. Never switch loaded runtimes.
+bool previous_jit_startup_incomplete(const char* docs_dir) {
+    if (!docs_dir || !*docs_dir) return false;
+    std::ifstream stream(fs::path(docs_dir) / "Diagnostics/coreclr-jit-startup.log");
+    if (!stream) return false;
+    bool started = false;
+    bool ready = false;
+    std::string row;
+    while (std::getline(stream, row)) {
+        const auto separator = row.find(' ');
+        if (separator == std::string::npos) continue;
+        const std::string stage = row.substr(separator + 1);
+        if (stage == "cold-start profile=jit") {
+            started = true;
+            ready = false;
+        } else if (started && stage.rfind("coreclr-initialize-return hr=0x", 0) == 0) {
+            unsigned hr = 0;
+            int host = 0;
+            if (std::sscanf(stage.c_str(), "coreclr-initialize-return hr=0x%X host=%d", &hr, &host) == 2)
+                ready = (hr & 0x80000000u) == 0 && host == 1;
+        }
+    }
+    return started && !ready;
+}
+
 #if defined(__APPLE__) && defined(__aarch64__)
 // Sample the initializing thread without suspending it, calling into UIKit,
 // resolving symbols under the dyld lock, or trying to recover in-process.
@@ -219,9 +248,33 @@ void trace_loaded_images() {
         base = base ? base + 1 : name;
         // Record basenames only. No app data or user paths are collected.
         char row[256];
+        const auto* header = _dyld_get_image_header(i);
         std::snprintf(row, sizeof(row), "image base=%p %s",
-            static_cast<const void*>(_dyld_get_image_header(i)), base);
+            static_cast<const void*>(header), base);
         startup_trace(row, false);
+        // Include executable segment bounds for the runtime, so anonymous
+        // generated code can be distinguished from a fault inside a dylib.
+        if (std::strncmp(base, "libclr", 6) != 0 && std::strcmp(base, "libcoreclr.dylib") != 0) continue;
+        if (!header || header->magic != MH_MAGIC_64) continue;
+        const auto* mh = reinterpret_cast<const mach_header_64*>(header);
+        const auto* command = reinterpret_cast<const uint8_t*>(mh + 1);
+        size_t remaining = mh->sizeofcmds;
+        const auto slide = _dyld_get_image_vmaddr_slide(i);
+        for (uint32_t index = 0; index < mh->ncmds && remaining >= sizeof(load_command); ++index) {
+            const auto* lc = reinterpret_cast<const load_command*>(command);
+            if (lc->cmdsize < sizeof(load_command) || lc->cmdsize > remaining) break;
+            if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(segment_command_64)) {
+                const auto* segment = reinterpret_cast<const segment_command_64*>(command);
+                if (segment->initprot & VM_PROT_EXECUTE) {
+                    const auto start = static_cast<unsigned long long>(segment->vmaddr + slide);
+                    std::snprintf(row, sizeof(row), "image-exec start=0x%llx end=0x%llx %s",
+                        start, start + static_cast<unsigned long long>(segment->vmsize), base);
+                    startup_trace(row, false);
+                }
+            }
+            remaining -= lc->cmdsize;
+            command += lc->cmdsize;
+        }
     }
     // Flush the complete map once rather than synchronously writing every image.
     startup_trace("image-list-end");
@@ -850,6 +903,13 @@ __attribute__((visibility("default"))) int tml_ios_launch_game(
     };
 
     return execute_host(app_bundle_dir, args, effective_interp);
+}
+
+__attribute__((visibility("default"))) int tml_ios_previous_jit_startup_incomplete(const char* docs_dir) {
+    // Report only a previous cold process failure. A live initialized runtime
+    // must never be switched based on its own or another profile's log.
+    if (g_initialized_mode.load() >= 0) return 0;
+    return previous_jit_startup_incomplete(docs_dir) ? 1 : 0;
 }
 
 __attribute__((visibility("default"))) int tml_ios_is_coreclr_initialized(void) {

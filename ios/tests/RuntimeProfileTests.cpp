@@ -148,6 +148,21 @@ int main() {
 
         verify_touch_routing(bundle, root);
 
+        const auto jitTracePath = fs::path(root) / "Diagnostics/coreclr-jit-startup.log";
+        require(!previous_jit_startup_incomplete(root), "Missing startup trace blocked first JIT launch");
+        write_fixture(jitTracePath);
+        require(!previous_jit_startup_incomplete(root), "Unrelated file blocked first JIT launch");
+        {
+            std::ofstream(jitTracePath) << "1 cold-start profile=jit\n2 initialize-enter debugged=1 interp=0\n";
+            require(previous_jit_startup_incomplete(root), "Interrupted JIT boot was not detected");
+            std::ofstream(jitTracePath, std::ios::app) << "3 coreclr-initialize-return hr=0x80004005 host=0\n";
+            require(previous_jit_startup_incomplete(root), "Failed JIT boot was accepted");
+            std::ofstream(jitTracePath, std::ios::app) << "4 coreclr-initialize-return hr=0x00000000 host=1\n";
+            require(!previous_jit_startup_incomplete(root), "Completed JIT boot was incorrectly blocked");
+            std::ofstream(jitTracePath, std::ios::app) << "5 cold-start profile=jit\n";
+            require(previous_jit_startup_incomplete(root), "New interrupted JIT boot was hidden by old success");
+        }
+
         begin_checkpoints(root, "profile-test.log", true);
         begin_startup_trace(0);
         startup_trace("first attempt");
