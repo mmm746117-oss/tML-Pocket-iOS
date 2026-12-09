@@ -81,7 +81,8 @@ static string TestPreparation(string label, string source, string cache, Checkpo
         var stages = checkpoints.Read();
         AssertOrdered(stages, "game-prepare-library-inventory-begin", "game-prepare-library-inventory-ready",
             "game-prepare-cecil", "game-prepare-resolve-patcher", "game-prepare-invoke-patcher",
-            "game-prepare-companions-relogic", "game-prepare-hash-tml", "game-prepare-tml-read",
+            "game-prepare-companions-relogic", "game-prepare-hash-tml", "game-prepare-runtime-check",
+            "game-prepare-runtime-compat-complete", "game-prepare-tml-read",
             "game-prepare-tml-patch", "game-prepare-tml-write", "game-prepare-complete",
             "game-prepare-read-result", "game-preparation-ready");
         Assert(!stages.Contains("game-invoke-entry") && !stages.Contains("game-load-assembly"),

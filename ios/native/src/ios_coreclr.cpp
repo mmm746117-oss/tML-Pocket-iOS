@@ -184,15 +184,48 @@ int resolve_effective_interp_mode(const std::string& app_bundle_dir, int request
     return 0;
 }
 
-void preload_framework_dylibs(const std::string& frameworks_dir) {
-    const char* libs[] = {
+struct RuntimeLayout {
+    bool interpreter;
+    std::string flavor;
+    std::string native_directory;
+    std::string bcl_directory;
+};
+
+RuntimeLayout select_runtime_layout(const std::string& bundle, int interp_mode) {
+    if (interp_mode != 0) {
+        return {true, "interpreter", bundle + "/Frameworks/Interpreter", bundle + "/runtime/interpreter/bcl"};
+    }
+    return {false, "jit", bundle + "/Frameworks", bundle + "/runtime/bcl"};
+}
+
+bool preload_runtime_dylibs(const RuntimeLayout& runtime) {
+    std::vector<const char*> libs = {
         "libSystem.Native.dylib",
         "libSystem.Globalization.Native.dylib",
         "libSystem.IO.Compression.Native.dylib",
         "libSystem.Net.Security.Native.dylib",
-        "libSystem.Security.Cryptography.Native.Apple.dylib",
-        "libclrjit.dylib",
-        "libclrinterpreter.dylib",
+        "libSystem.Security.Cryptography.Native.Apple.dylib"
+    };
+    if (!runtime.interpreter) {
+        libs.push_back("libclrjit.dylib");
+        libs.push_back("libclrinterpreter.dylib");
+    }
+    for (const char* name : libs) {
+        // A different profile's copy may have the same basename. Never fall back
+        // to @rpath or the other profile after selecting the runtime/CoreLib pair.
+        const std::string path = runtime.native_directory + "/" + name;
+        if (!dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL)) {
+            const char* error = dlerror();
+            set_error("Could not load " + runtime.flavor + " runtime library " + path + ": " +
+                (error ? error : "not found"));
+            return false;
+        }
+    }
+    return true;
+}
+
+void preload_graphics_dylibs(const std::string& frameworks_dir) {
+    const char* libs[] = {
         "libSDL3.dylib",
         "libSDL2.dylib",
         "libFNA3D.dylib",
@@ -234,8 +267,9 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
         return false;
     }
 
+    const RuntimeLayout runtime = select_runtime_layout(app_bundle_dir, interp_mode);
     std::string frameworks_dir = app_bundle_dir + "/Frameworks";
-    std::string bcl_dir = app_bundle_dir + "/runtime/bcl";
+    const std::string& bcl_dir = runtime.bcl_directory;
     std::string launcher_dir = app_bundle_dir + "/launcher";
     std::string monomod_dir = launcher_dir + "/MonoMod.iOS";
     std::string host_dll = launcher_dir + "/MobileLauncher.Host.dll";
@@ -244,6 +278,18 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
         set_error("Missing managed host assembly: " + host_dll);
         return false;
     }
+    if (!fs::is_regular_file(runtime.native_directory + "/libcoreclr.dylib") ||
+        !fs::is_regular_file(bcl_dir + "/System.Private.CoreLib.dll")) {
+        set_error("The " + runtime.flavor + " runtime profile is incomplete. Reinstall this app build.");
+        return false;
+    }
+
+    setenv("TML_IOS_RUNTIME_FLAVOR", runtime.flavor.c_str(), 1);
+    setenv("TML_IOS_RUNTIME_NATIVE_DIR", runtime.native_directory.c_str(), 1);
+    setenv("TML_IOS_RUNTIME_BCL_DIR", bcl_dir.c_str(), 1);
+    checkpoint(runtime.interpreter ? "runtime-profile-interpreter" : "runtime-profile-jit");
+    tml_pocket_managed_log(4, ("[iOS CoreCLR] Selected " + runtime.flavor + " runtime: native=" +
+        runtime.native_directory + ", bcl=" + bcl_dir).c_str());
 
     // CoreCLR runtime configuration via environment variables (must be set before coreclr_initialize).
     setenv("DOTNET_EnableDiagnostics", "0", 1);
@@ -267,15 +313,16 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
         setenv("DOTNET_GCConserveMemory", conserve, 1);
     }
 
+    // Once any runtime image may have loaded, another attempt must use a fresh
+    // process. Retrying with another profile could mix globals from two runtimes.
+    g_initialization_attempted = true;
     checkpoint("native-library-preload");
-    preload_framework_dylibs(frameworks_dir);
+    if (!preload_runtime_dylibs(runtime)) return false;
+    preload_graphics_dylibs(frameworks_dir);
     checkpoint("native-coreclr-dlopen");
 
-    std::string coreclr_path = frameworks_dir + "/libcoreclr.dylib";
+    std::string coreclr_path = runtime.native_directory + "/libcoreclr.dylib";
     g_coreclr_lib = dlopen(coreclr_path.c_str(), RTLD_NOW | RTLD_GLOBAL);
-    if (!g_coreclr_lib) {
-        g_coreclr_lib = dlopen("@rpath/libcoreclr.dylib", RTLD_NOW | RTLD_GLOBAL);
-    }
     if (!g_coreclr_lib) {
         const char* error = dlerror();
         set_error(std::string("dlopen(libcoreclr.dylib) failed: ") + (error ? error : "unknown"));
@@ -311,7 +358,7 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
         return false;
     }
 
-    // Tell CoreCLR where System.Private.CoreLib.dll lives (runtime/bcl/ rather than Frameworks/).
+    // Pair the selected native CoreCLR with its own System.Private.CoreLib.dll.
     g_bcl_dir = bcl_dir;
     g_host_contract = {};
     g_host_contract.size = sizeof(TmlHostRuntimeContract);
@@ -326,7 +373,8 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
     std::string app_paths = cecil_patch
         ? (launcher_dir + ":" + bcl_dir)
         : (launcher_dir + ":" + monomod_dir + ":" + bcl_dir);
-    std::string native_dirs = frameworks_dir + ":" + app_bundle_dir;
+    std::string native_dirs = runtime.native_directory + ":" +
+        (runtime.interpreter ? frameworks_dir + ":" : "") + app_bundle_dir;
 
     const char* prop_keys[] = {
         "HOST_RUNTIME_CONTRACT",
@@ -350,12 +398,12 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
     std::error_code corelib_ec;
     bool corelib_exists = fs::exists(bcl_dir + "/System.Private.CoreLib.dll", corelib_ec);
     tml_pocket_managed_log(4, ("[iOS CoreCLR] Initializing CoreCLR (interp_mode=" + std::to_string(interp_mode) +
+                               ", flavor=" + runtime.flavor +
                                ", jit=" + std::to_string(tml_ios_is_jit_enabled()) +
                                ", tpa_assemblies=" + std::to_string(seen.size()) +
                                ", corelib_exists=" + std::to_string(corelib_exists ? 1 : 0) +
                                ", err_writer=" + std::to_string(set_err_writer ? 1 : 0) + ")").c_str());
 
-    g_initialization_attempted = true;
     checkpoint("coreclr-initialize-main");
     int hr = init_fn(
         host_dll.c_str(),

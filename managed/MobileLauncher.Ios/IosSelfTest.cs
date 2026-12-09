@@ -36,6 +36,17 @@ public static class IosSelfTest
         Stage("managed-runtime-info");
         Stage("qualification-runtime|" + RuntimeInformation.FrameworkDescription);
 
+        try
+        {
+            IosRuntimeCompatibility.Verify(Stage);
+            Record("Interpreter and Cecil compatibility", "PASS");
+        }
+        catch (Exception ex)
+        {
+            failures++;
+            RecordFailure("Interpreter and Cecil compatibility", ex);
+        }
+
         Stage("managed-dynamic-delegate");
         bool noJit = IosPlatformSetup.IsInterpreterMode();
         if (noJit || NativeIosMonoMod.IsJitEnabled() == 0 || !RuntimeFeature.IsDynamicCodeCompiled)

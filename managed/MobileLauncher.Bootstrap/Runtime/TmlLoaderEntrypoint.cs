@@ -319,11 +319,19 @@ public sealed class TmlLoaderEntrypoint
 
     private sealed class IosPreparationReporter(IAndroidBridge bridge)
     {
+        private string? _lastDetail;
+        private int _lastPercent = -1;
+
         public void Report(string stage, string detail, int percent)
         {
             // Native rows already contain timestamps. Progress must not depend on
             // initializing Stopwatch or formatting a timer before the first marker.
             IosCheckpoint("game-prepare-" + stage);
+            // Compatibility probes keep every durable boundary without flooding
+            // the visible log and UIKit with the same status dozens of times.
+            if (_lastDetail == detail && _lastPercent == percent) return;
+            _lastDetail = detail;
+            _lastPercent = percent;
             bridge.SetStartupStatus("Preparing tModLoader", detail, percent);
             Console.WriteLine("[iOS preparation] " + detail);
             Console.Out.Flush();

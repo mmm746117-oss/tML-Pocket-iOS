@@ -7,7 +7,11 @@ CACHE_DIR="${IOS_CACHE_DIR:-build/ios-cache}"
 NUPKG="${CACHE_DIR}/Microsoft.NETCore.App.Runtime.ios-arm64.${RUNTIME_VERSION}.nupkg"
 URL="https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.runtime.ios-arm64/${RUNTIME_VERSION}/microsoft.netcore.app.runtime.ios-arm64.${RUNTIME_VERSION}.nupkg"
 
-mkdir -p "${CACHE_DIR}" "${OUT_DIR}/native" "${OUT_DIR}/bcl"
+mkdir -p "${CACHE_DIR}" "${OUT_DIR}"
+# Never retain a file from a previous runtime flavor or version in either profile.
+rm -rf "${OUT_DIR}/native" "${OUT_DIR}/bcl" "${OUT_DIR}/interpreter"
+mkdir -p "${OUT_DIR}/native" "${OUT_DIR}/bcl" \
+    "${OUT_DIR}/interpreter/native" "${OUT_DIR}/interpreter/bcl"
 
 if [[ ! -f "${NUPKG}" ]]; then
     echo "[iOS Runtime] Downloading Microsoft.NETCore.App.Runtime.ios-arm64 ${RUNTIME_VERSION}..."
@@ -17,14 +21,15 @@ else
     echo "[iOS Runtime] Using cached ${NUPKG}"
 fi
 
+NUPKG_SHA512="$(openssl dgst -sha512 -binary "${NUPKG}" | openssl base64 -A)"
 if [[ "${RUNTIME_VERSION}" == "11.0.0" ]]; then
     expected='VCxVSAjX4xgj1AznhxTV2hKelQT89yOEbS53O5CehxtnX6ZM0ZWm4Qq6AdUvXU47Nub502fOXeBSY+N0L3C+ig=='
-    actual="$(openssl dgst -sha512 -binary "${NUPKG}" | openssl base64 -A)"
-    [[ "${actual}" == "${expected}" ]] || { echo "NuGet runtime SHA512 mismatch" >&2; exit 1; }
+    [[ "${NUPKG_SHA512}" == "${expected}" ]] || { echo "NuGet runtime SHA512 mismatch" >&2; exit 1; }
 fi
-echo "NuGet interpreter ${RUNTIME_VERSION}" > "${OUT_DIR}/runtime-source.txt"
+echo "NuGet interpreter ${RUNTIME_VERSION}" > "${OUT_DIR}/interpreter/runtime-source.txt"
 TMP_EXTRACT="$(mktemp -d)"
-trap 'rm -rf "${TMP_EXTRACT}"' EXIT
+OVERLAY_TMP=""
+trap 'rm -rf "${TMP_EXTRACT}"; if [[ -n "${OVERLAY_TMP}" ]]; then rm -rf "${OVERLAY_TMP}"; fi' EXIT
 
 unzip -q -o "${NUPKG}" \
     "runtimes/ios-arm64/native/*.dylib" \
@@ -39,7 +44,7 @@ for dylib in "${TMP_EXTRACT}"/runtimes/ios-arm64/native/*.dylib; do
             continue
             ;;
         *)
-            cp -f "${dylib}" "${OUT_DIR}/native/${base}"
+            cp -f "${dylib}" "${OUT_DIR}/interpreter/native/${base}"
             ;;
     esac
 done
@@ -50,10 +55,15 @@ if [[ -z "${BCL_SRC}" ]]; then
     echo "[iOS Runtime] ERROR: Could not locate managed BCL folder in runtime pack." >&2
     exit 1
 fi
-cp -f "${BCL_SRC}"/*.dll "${OUT_DIR}/bcl/"
+cp -f "${BCL_SRC}"/*.dll "${OUT_DIR}/interpreter/bcl/"
 
-# Overlay RyuJIT + Interpreter CoreCLR build if available (Microsoft's NuGet ios-arm64 pack
-# is built with FeatureDynamicCodeCompiled=false / interpreter-only).
+# The JIT profile uses the same official supporting libraries, but its CoreCLR,
+# JIT/interpreter modules and CoreLib are replaced together below. The untouched
+# interpreter profile must never receive any file from that overlay.
+cp -f "${OUT_DIR}/interpreter/native/"*.dylib "${OUT_DIR}/native/"
+cp -f "${OUT_DIR}/interpreter/bcl/"*.dll "${OUT_DIR}/bcl/"
+
+# Build the separate RyuJIT profile (the official profile is interpreter-only).
 JIT_OVERLAY_URL="${IOS_CORECLR_JIT_URL:-https://github.com/Khuraie/tML-Pocket-iOS/releases/download/coreclr-ios-jit-${RUNTIME_VERSION}/coreclr-ios-arm64-jit-${RUNTIME_VERSION}.tar.gz}"
 JIT_OVERLAY_TAR="${IOS_CORECLR_JIT_TARBALL:-${CACHE_DIR}/coreclr-ios-arm64-jit-${RUNTIME_VERSION}.tar.gz}"
 if [[ ! -f "${JIT_OVERLAY_TAR}" && -n "${JIT_OVERLAY_URL}" ]]; then
@@ -62,7 +72,8 @@ if [[ ! -f "${JIT_OVERLAY_TAR}" && -n "${JIT_OVERLAY_URL}" ]]; then
         mv "${JIT_OVERLAY_TAR}.tmp" "${JIT_OVERLAY_TAR}"
     else
         rm -f "${JIT_OVERLAY_TAR}.tmp"
-        echo "[iOS Runtime] Note: RyuJIT CoreCLR overlay not found; falling back to NuGet interpreter-only CoreCLR."
+        echo "[iOS Runtime] ERROR: RyuJIT CoreCLR overlay is required for the JIT runtime profile." >&2
+        exit 1
     fi
 fi
 
@@ -72,15 +83,67 @@ if [[ -f "${JIT_OVERLAY_TAR}" ]]; then
     fi
     OVERLAY_TMP="$(mktemp -d)"
     tar -xzf "${JIT_OVERLAY_TAR}" -C "${OVERLAY_TMP}"
-    if [[ -d "${OVERLAY_TMP}/native" ]]; then
-        cp -f "${OVERLAY_TMP}/native/"*.dylib "${OUT_DIR}/native/"
-    fi
-    if [[ -d "${OVERLAY_TMP}/bcl" ]]; then
-        cp -f "${OVERLAY_TMP}/bcl/"*.dll "${OUT_DIR}/bcl/"
-    fi
+    for required in native/libcoreclr.dylib native/libclrjit.dylib \
+        native/libclrinterpreter.dylib bcl/System.Private.CoreLib.dll; do
+        [[ -s "${OVERLAY_TMP}/${required}" ]] || { echo "JIT overlay is missing ${required}" >&2; exit 1; }
+    done
+    cp -f "${OVERLAY_TMP}/native/"*.dylib "${OUT_DIR}/native/"
+    cp -f "${OVERLAY_TMP}/bcl/"*.dll "${OUT_DIR}/bcl/"
     rm -rf "${OVERLAY_TMP}"
     echo "JIT overlay ${RUNTIME_VERSION}" > "${OUT_DIR}/runtime-source.txt"
     echo "[iOS Runtime] Applied RyuJIT + Interpreter CoreCLR overlay from ${JIT_OVERLAY_TAR}."
+else
+    echo "[iOS Runtime] ERROR: JIT overlay archive is missing." >&2
+    exit 1
 fi
 
-echo "[iOS Runtime] Prepared $(ls "${OUT_DIR}/native" | wc -l | tr -d ' ') native dylibs and $(ls "${OUT_DIR}/bcl" | wc -l | tr -d ' ') BCL DLLs."
+# Native hashes describe the source files before install-name changes/signing;
+# Mach-O UUIDs and BCL hashes are also checked in the final packaged IPA.
+python3 - "${OUT_DIR}" "${RUNTIME_VERSION}" "${NUPKG_SHA512}" "${JIT_OVERLAY_TAR}" <<'PY'
+import hashlib
+import json
+import struct
+import sys
+import uuid
+from pathlib import Path
+
+root = Path(sys.argv[1])
+overlay_digest = hashlib.sha256(Path(sys.argv[4]).read_bytes()).hexdigest()
+
+def native_identity(path):
+    data = path.read_bytes()
+    if len(data) < 32 or struct.unpack_from("<I", data)[0] != 0xFEEDFACF:
+        raise SystemExit("Runtime native file is not a 64-bit Mach-O: " + str(path))
+    commands = struct.unpack_from("<I", data, 16)[0]
+    offset = 32
+    identifier = None
+    for _ in range(commands):
+        command, size = struct.unpack_from("<II", data, offset)
+        if size < 8 or offset + size > len(data):
+            raise SystemExit("Invalid Mach-O load command: " + str(path))
+        if command == 0x1B:
+            identifier = str(uuid.UUID(bytes=data[offset + 8:offset + 24]))
+        offset += size
+    if identifier is None:
+        raise SystemExit("Runtime native file has no UUID: " + str(path))
+    return {"uuid": identifier, "sourceSha256": hashlib.sha256(data).hexdigest()}
+
+for flavor, directory in (("jit", root), ("interpreter", root / "interpreter")):
+    manifest = {
+        "schemaVersion": 1,
+        "flavor": flavor,
+        "runtimeVersion": sys.argv[2],
+        "nugetSha512": sys.argv[3],
+        "jitOverlaySha256": overlay_digest if flavor == "jit" else None,
+        "native": {path.name: native_identity(path) for path in sorted((directory / "native").glob("*.dylib"))},
+        "bcl": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((directory / "bcl").glob("*.dll"))},
+    }
+    for required in ("libcoreclr.dylib", "libSystem.Native.dylib"):
+        if required not in manifest["native"]:
+            raise SystemExit("Runtime profile is missing " + required)
+    if "System.Private.CoreLib.dll" not in manifest["bcl"]:
+        raise SystemExit("Runtime profile is missing System.Private.CoreLib.dll")
+    (directory / "runtime-profile.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    print("[iOS Runtime] Prepared " + flavor + ": " + str(len(manifest["native"])) +
+          " native dylibs and " + str(len(manifest["bcl"])) + " BCL DLLs.")
+PY

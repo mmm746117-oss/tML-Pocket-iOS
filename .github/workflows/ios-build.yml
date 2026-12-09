@@ -161,6 +161,11 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror -Iios/native/include ios/native/src/ios_library_inventory.cpp ios/tests/LibraryInventoryTests.cpp -o "$RUNNER_TEMP/tml-library-inventory-tests"
           "$RUNNER_TEMP/tml-library-inventory-tests"
 
+      - name: Verify interpreter and JIT runtime isolation
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -pthread -Iios/tests/stubs -Iios/native/include ios/tests/RuntimeProfileTests.cpp -o "$RUNNER_TEMP/tml-runtime-profile-tests"
+          "$RUNNER_TEMP/tml-runtime-profile-tests"
+
       - name: Build unsigned iOS IPA
         env:
           IOS_BUILD_NUMBER: ${{ github.run_number }}

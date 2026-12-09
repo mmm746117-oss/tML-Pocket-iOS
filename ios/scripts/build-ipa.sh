@@ -77,14 +77,20 @@ cmake --build "${NATIVE_BUILD}" --target main FNA3D FAudio-shared SDL2 SDL3-shar
 
 echo "=== [4/6] Assembling tMLPocket.app bundle and normalizing @rpath install names ==="
 rm -rf "${PAYLOAD_DIR}" "${IPA_PATH}"
-mkdir -p "${APP_DIR}/Frameworks" "${APP_DIR}/runtime/bcl" "${APP_DIR}/launcher"
+mkdir -p "${APP_DIR}/Frameworks/Interpreter" "${APP_DIR}/runtime/bcl" \
+    "${APP_DIR}/runtime/interpreter/bcl" "${APP_DIR}/launcher"
 
 cp "${BUILD_ROOT}/converter/converter/libterraria_converter.dylib" "${APP_DIR}/Frameworks/"
 
-# Copy CoreCLR native dylibs + BCL
+# The host selects one complete runtime profile before loading support libraries.
 cp "${RUNTIME_STAGE}/runtime-source.txt" "${APP_DIR}/runtime/"
+cp "${RUNTIME_STAGE}/runtime-profile.json" "${APP_DIR}/runtime/"
 cp -f "${RUNTIME_STAGE}/native/"*.dylib "${APP_DIR}/Frameworks/"
 cp -f "${RUNTIME_STAGE}/bcl/"*.dll "${APP_DIR}/runtime/bcl/"
+cp "${RUNTIME_STAGE}/interpreter/runtime-source.txt" "${APP_DIR}/runtime/interpreter/"
+cp "${RUNTIME_STAGE}/interpreter/runtime-profile.json" "${APP_DIR}/runtime/interpreter/"
+cp -f "${RUNTIME_STAGE}/interpreter/native/"*.dylib "${APP_DIR}/Frameworks/Interpreter/"
+cp -f "${RUNTIME_STAGE}/interpreter/bcl/"*.dll "${APP_DIR}/runtime/interpreter/bcl/"
 
 # Copy managed launcher + MonoMod.iOS
 cp -R "${MANAGED_STAGE}/launcher/"* "${APP_DIR}/launcher/"
@@ -143,41 +149,49 @@ normalize_dylib() {
     local dylib="$1"
     local base
     base="$(basename "${dylib}")"
+    local library_dir
+    library_dir="$(dirname "${dylib}")"
+    local relative_path="${dylib#"${APP_DIR}/Frameworks/"}"
     chmod u+w "${dylib}"
-    install_name_tool -id "@rpath/${base}" "${dylib}"
+    install_name_tool -id "@rpath/${relative_path}" "${dylib}"
     while IFS= read -r dep; do
         [[ -z "${dep}" ]] && continue
+        [[ "${dep}" == "@rpath/${relative_path}" ]] && continue
         case "${dep}" in
-            /System/*|/usr/lib/*|@executable_path/*|@loader_path/*)
-                ;;
-            @rpath/libSDL3.*.dylib)
-                echo "  Rewriting ${base}: ${dep} -> @rpath/libSDL3.dylib"
-                install_name_tool -change "${dep}" "@rpath/libSDL3.dylib" "${dylib}"
-                ;;
-            @rpath/*)
-                ;;
-            *)
-                local dep_base
-                dep_base="$(basename "${dep}")"
-                if [[ "${dep_base}" == libSDL3*.dylib ]]; then
-                    dep_base="libSDL3.dylib"
-                elif [[ "${dep_base}" == libSDL2*.dylib ]]; then
-                    dep_base="libSDL2.dylib"
-                elif [[ "${dep_base}" == libFNA3D*.dylib ]]; then
-                    dep_base="libFNA3D.dylib"
-                elif [[ "${dep_base}" == libFAudio*.dylib ]]; then
-                    dep_base="libFAudio.dylib"
-                fi
-                echo "  Rewriting ${base}: ${dep} -> @rpath/${dep_base}"
-                install_name_tool -change "${dep}" "@rpath/${dep_base}" "${dylib}"
+            /System/*|/usr/lib/*|@rpath/libswift*.dylib)
+                continue
                 ;;
         esac
+        local dep_base
+        dep_base="$(basename "${dep}")"
+        if [[ "${dep_base}" == libSDL3*.dylib ]]; then
+            dep_base="libSDL3.dylib"
+        elif [[ "${dep_base}" == libSDL2*.dylib ]]; then
+            dep_base="libSDL2.dylib"
+        elif [[ "${dep_base}" == libFNA3D*.dylib ]]; then
+            dep_base="libFNA3D.dylib"
+        elif [[ "${dep_base}" == libFAudio*.dylib ]]; then
+            dep_base="libFAudio.dylib"
+        fi
+        local replacement
+        if [[ -f "${library_dir}/${dep_base}" ]]; then
+            replacement="@loader_path/${dep_base}"
+        elif [[ "${library_dir}" != "${APP_DIR}/Frameworks" ]]; then
+            echo "ERROR: Nested runtime dependency leaves its selected profile: ${relative_path} -> ${dep}" >&2
+            exit 1
+        else
+            replacement="@rpath/${dep_base}"
+        fi
+        if [[ "${dep}" != "${replacement}" ]]; then
+            echo "  Rewriting ${relative_path}: ${dep} -> ${replacement}"
+            install_name_tool -change "${dep}" "${replacement}" "${dylib}"
+        fi
     done < <(otool -L "${dylib}" | tail -n +2 | awk '{print $1}')
 }
 
-for dylib in "${APP_DIR}/Frameworks/"*.dylib; do
+while IFS= read -r -d '' dylib; do
     normalize_dylib "${dylib}"
-done
+done < <(find "${APP_DIR}/Frameworks" -type f -name '*.dylib' -print0)
 
 echo "=== [5/6] Compiling Swift iOS application ==="
 xcrun --sdk iphoneos swiftc \
@@ -217,16 +231,16 @@ printf 'APPL????' > "${APP_DIR}/PkgInfo"
 # Verify zero non-system host paths in the main executable or Frameworks.
 echo "=== Verifying Mach-O load commands ==="
 otool -L "${APP_DIR}/tMLPocket"
-for dylib in "${APP_DIR}/Frameworks/libmain.dylib" "${APP_DIR}/Frameworks/libFNA3D.dylib" "${APP_DIR}/Frameworks/libFAudio.dylib" "${APP_DIR}/Frameworks/libSDL2.dylib" "${APP_DIR}/Frameworks/libSDL3.dylib"; do
+for dylib in "${APP_DIR}/Frameworks/libmain.dylib" "${APP_DIR}/Frameworks/libFNA3D.dylib" "${APP_DIR}/Frameworks/libFAudio.dylib" "${APP_DIR}/Frameworks/libSDL2.dylib" "${APP_DIR}/Frameworks/libSDL3.dylib" "${APP_DIR}/Frameworks/libcoreclr.dylib" "${APP_DIR}/Frameworks/Interpreter/libcoreclr.dylib"; do
     echo "--- $(basename "${dylib}") ---"
     otool -L "${dylib}"
 done
 
 # Ad-hoc sign frameworks and app bundle with entitlements (TrollStore honors these directly;
 # SideStore/AltStore/LiveContainer re-sign with the user's certificate during sideloading).
-for dylib in "${APP_DIR}/Frameworks/"*.dylib; do
+while IFS= read -r -d '' dylib; do
     codesign --force --sign - "${dylib}"
-done
+done < <(find "${APP_DIR}/Frameworks" -type f -name '*.dylib' -print0)
 codesign --force --sign - --entitlements "${REPO_ROOT}/ios/app/entitlements.plist" "${APP_DIR}"
 
 echo "=== [6/6] Packaging unsigned IPA ==="

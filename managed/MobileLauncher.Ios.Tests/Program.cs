@@ -11,6 +11,8 @@ Directory.CreateDirectory(tempRoot);
 
 try
 {
+    TestRuntimeProfileRejection();
+    TestRuntimeCompatibility();
     TestManagedHookSlotBasics();
     TestCecilPatcherEndToEnd(tempRoot);
     TestPreparationFailureRecovery(tempRoot);
@@ -44,6 +46,88 @@ static void Assert(bool condition, string message)
     {
         throw new InvalidOperationException("ASSERT FAILED: " + message);
     }
+}
+
+static void TestRuntimeProfileRejection()
+{
+    string? previousMode = Environment.GetEnvironmentVariable("DOTNET_InterpMode");
+    string? previousFlavor = Environment.GetEnvironmentVariable("TML_IOS_RUNTIME_FLAVOR");
+    try
+    {
+        Assert(System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled,
+            "This host regression requires the normal JIT-capable test runtime");
+        Environment.SetEnvironmentVariable("DOTNET_InterpMode", "3");
+        Environment.SetEnvironmentVariable("TML_IOS_RUNTIME_FLAVOR", "interpreter");
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            bool rejected = false;
+            try { IosPlatformSetup.Initialize(); }
+            catch (InvalidOperationException error) when (error.Message.Contains("does not match its CoreLib"))
+            {
+                rejected = true;
+            }
+            Assert(rejected, "An invalid interpreter/CoreLib pair must remain rejected on retry");
+        }
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("DOTNET_InterpMode", previousMode);
+        Environment.SetEnvironmentVariable("TML_IOS_RUNTIME_FLAVOR", previousFlavor);
+    }
+    Console.WriteLine("[PASS] TestRuntimeProfileRejection");
+}
+
+static void TestRuntimeCompatibility()
+{
+    var stages = new List<string>();
+    IosRuntimeCompatibility.Verify(stages.Add);
+    Assert(stages[0] == "runtime-compat-begin" && stages[^1] == "runtime-compat-complete",
+        "Runtime compatibility must report successful completion after its probes");
+
+    string[] operations = ["char-format", "reference-count", "reference-allocation", "reference-copy",
+        "value-count", "value-allocation", "value-copy"];
+    int previous = 0;
+    foreach (string pass in new[] { "cold", "repeat" })
+    {
+        foreach (string operation in operations)
+        {
+            string prefix = "runtime-compat-" + pass + "-" + operation;
+            int begin = stages.IndexOf(prefix + "-begin");
+            int end = stages.IndexOf(prefix + "-end");
+            Assert(begin > previous && end > begin,
+                "Each runtime operation must have ordered checkpoints: " + prefix);
+            previous = end;
+        }
+    }
+    foreach (string operation in new[] { "read", "assemblyrefs", "types", "methods" })
+    {
+        string prefix = "runtime-compat-cecil-" + operation;
+        int begin = stages.IndexOf(prefix + "-begin");
+        int end = stages.IndexOf(prefix + "-end");
+        Assert(begin > previous && end > begin,
+            "The shipped Cecil metadata read must report ordered checkpoints: " + prefix);
+        previous = end;
+    }
+
+    var expected = new InvalidOperationException("Stop before the interface count probe");
+    stages.Clear();
+    bool propagated = false;
+    try
+    {
+        IosRuntimeCompatibility.Verify(stage =>
+        {
+            stages.Add(stage);
+            if (stage == "runtime-compat-cold-reference-count-begin") throw expected;
+        });
+    }
+    catch (InvalidOperationException error) when (ReferenceEquals(error, expected))
+    {
+        propagated = true;
+    }
+    Assert(propagated && stages[^1] == "runtime-compat-cold-reference-count-begin" &&
+        !stages.Contains("runtime-compat-complete"),
+        "A checkpoint failure must propagate without reporting operation or overall success");
+    Console.WriteLine("[PASS] TestRuntimeCompatibility (host assertions; device interpreter qualification is separate)");
 }
 
 static void TestReleasePreparation(string source, string tempRoot)

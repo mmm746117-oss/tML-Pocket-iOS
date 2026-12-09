@@ -26,12 +26,15 @@ enum SystemQualification {
         let url = diagnostics.appendingPathComponent("system-\(runID).json")
         let checkpoint = diagnostics.appendingPathComponent("qualification-runtime.log")
         let installedTml = state.installedTmlVersion()
+        let effectiveMode: Int32 = mode == 0 && tml_ios_is_jit_enabled() == 0 ? 3 : mode
+        let runtimeSourcePath = effectiveMode == 0 ? "runtime/runtime-source.txt" : "runtime/interpreter/runtime-source.txt"
         let report: [String: Any] = [
             "schema": 2, "started": ISO8601DateFormatter().string(from: started), "hardware": model,
             "os": UIDevice.current.systemVersion, "build": bundle.object(forInfoDictionaryKey: "CFBundleVersion") ?? "unknown",
             "commit": bundle.object(forInfoDictionaryKey: "TMLCommit") ?? "unknown",
-            "runtimeSource": (try? String(contentsOf: bundle.bundleURL.appendingPathComponent("runtime/runtime-source.txt"), encoding: .utf8)
+            "runtimeSource": (try? String(contentsOf: bundle.bundleURL.appendingPathComponent(runtimeSourcePath), encoding: .utf8)
                 .trimmingCharacters(in: .whitespacesAndNewlines)) ?? "unknown",
+            "runtimeFlavor": effectiveMode == 0 ? "jit" : "interpreter",
             "tmlVersion": installedTml ?? "missing",
             "tmlTargetTerrariaVersion": installedTml.flatMap(TmlReleaseProfile.terrariaVersion(for:)) ?? "unknown",
             "qualificationTmlTag": TmlReleaseProfile.baselineTag,

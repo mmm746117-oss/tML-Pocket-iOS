@@ -69,6 +69,9 @@ public static class IosNoJitPatcher
             return new NoJitPatchResult(cachedTmlPath, cacheDir, originalGameDir, CacheHit: true, AppliedPatches: 0);
         }
 
+        progress?.Invoke("runtime-check", "Checking iOS runtime compatibility…", 13);
+        IosRuntimeCompatibility.Verify(stage => progress?.Invoke(stage, "Checking iOS runtime compatibility…", 13));
+
         Directory.CreateDirectory(noJitRoot);
         string stagingDir = Path.Combine(noJitRoot, ".staging-" + cacheKey[..12] + "-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stagingDir);
