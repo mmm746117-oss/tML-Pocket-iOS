@@ -210,6 +210,30 @@ final class IosLauncherState {
                 out += "\n\n--- " + name + " ---\n" + String(stages.suffix(limit))
             }
         }
+        out += "\n\n--- Latest available CoreCLR crash report ---\n"
+        if let report = latestRuntimeCrashReport() {
+            out += "File: \(report.lastPathComponent)\n"
+            if let modified = try? report.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
+                out += "Modified: \(ISO8601DateFormatter().string(from: modified))\n"
+            }
+            out += "This report may describe an earlier launch; compare its timestamp with the launch log.\n"
+            do {
+                let handle = try FileHandle(forReadingFrom: report)
+                defer { try? handle.close() }
+                // Keep a text-only export useful when the separate JSON attachment
+                // is omitted, without reading an arbitrarily large crash file.
+                let limit = 64 * 1024
+                let data = try handle.read(upToCount: limit + 1) ?? Data()
+                out += String(decoding: data.prefix(limit), as: UTF8.self)
+                if data.count > limit {
+                    out += "\n[Report truncated at 64 KiB. Share Logs also attaches the complete JSON file.]\n"
+                }
+            } catch {
+                out += "Could not read the report: \(error.localizedDescription)\n"
+            }
+        } else {
+            out += "No CoreCLR crash report was found. The checkpoint log alone does not identify why the process exited.\n"
+        }
         return out
     }
 

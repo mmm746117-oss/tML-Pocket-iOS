@@ -79,6 +79,20 @@ int tml_ios_launch_game(
 const char* tml_ios_last_error(void);
 void tml_ios_set_launch_error(const char* message);
 
+// Immutable native library inventory. No managed directory enumeration is needed.
+// Missing directories are empty successes; count is -1 on failure and error is
+// nonempty. Strings remain valid until destroy; callers must copy their UTF-8 bytes.
+void* tml_ios_library_inventory_create(const char* libraries_dir);
+int tml_ios_library_inventory_count(void* inventory);
+const char* tml_ios_library_inventory_path(void* inventory, int index);
+const char* tml_ios_library_inventory_error(void* inventory);
+void tml_ios_library_inventory_destroy(void* inventory);
+
+// Remove only a validated cache/staging child, or prune old hex64 cache directories.
+// Both operations reject symlink roots and return 0 on success, errno on failure.
+int tml_ios_remove_preparation_cache(const char* no_jit_root, const char* cache_name);
+int tml_ios_prune_preparation_caches(const char* no_jit_root, const char* keep_key);
+
 // Managed log sink (called by MobileLauncher.Host).
 void tml_pocket_managed_log(int priority, const char* message);
 

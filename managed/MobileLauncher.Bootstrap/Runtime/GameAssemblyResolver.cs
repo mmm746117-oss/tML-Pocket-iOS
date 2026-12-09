@@ -16,15 +16,18 @@ public sealed class GameAssemblyResolver : IDisposable
     public GameAssemblyResolver(
         string assemblyDirectory,
         string? compatibilityDirectory = null,
-        string? overrideDirectory = null)
+        string? overrideDirectory = null,
+        string[]? libraryFiles = null)
     {
+        if (IsIosRuntime() && libraryFiles is null)
+            throw new ArgumentException("iOS game resolution requires the library inventory captured during preparation.", nameof(libraryFiles));
         _assemblyDirectory = Path.GetFullPath(assemblyDirectory);
         _compatibilityDirectory = compatibilityDirectory;
         _overrideDirectory = string.IsNullOrWhiteSpace(overrideDirectory)
             ? null
             : Path.GetFullPath(overrideDirectory);
         _assemblyIndex = new Lazy<IReadOnlyDictionary<string, string[]>>(
-            () => BuildAssemblyIndex(Path.Combine(_assemblyDirectory, "Libraries")),
+            () => BuildAssemblyIndex(Path.Combine(_assemblyDirectory, "Libraries"), libraryFiles),
             LazyThreadSafetyMode.ExecutionAndPublication);
         AssemblyLoadContext.Default.Resolving += OnResolving;
         AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
@@ -98,14 +101,19 @@ public sealed class GameAssemblyResolver : IDisposable
         AppDomain.CurrentDomain.AssemblyResolve -= OnAssemblyResolve;
     }
 
-    private static IReadOnlyDictionary<string, string[]> BuildAssemblyIndex(string libraryDirectory)
+    private static IReadOnlyDictionary<string, string[]> BuildAssemblyIndex(string libraryDirectory, string[]? libraryFiles)
     {
-        if (!Directory.Exists(libraryDirectory))
+        // A supplied snapshot, including an empty one, is authoritative. In iOS
+        // launches this came from the native worker; do not scan again on first bind.
+        if (libraryFiles is null && !Directory.Exists(libraryDirectory))
         {
             return new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         }
 
-        return Directory.EnumerateFiles(libraryDirectory, "*.dll", SearchOption.AllDirectories)
+        IEnumerable<string> files = libraryFiles is not null
+            ? libraryFiles
+            : Directory.EnumerateFiles(libraryDirectory, "*.dll", SearchOption.AllDirectories);
+        return files
             .Select(path => (Name: Path.GetFileName(path)!, Path: path))
             .GroupBy(file => file.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(

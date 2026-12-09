@@ -28,7 +28,8 @@ public static class IosNoJitPatcher
         string cacheRoot,
         string? compatibilityDirectory = null,
         IEnumerable<string>? preparedHookTargets = null,
-        Action<string, string, int>? progress = null)
+        Action<string, string, int>? progress = null,
+        string[]? libraryFiles = null)
     {
         if (string.IsNullOrWhiteSpace(sourceTmlPath) || !File.Exists(sourceTmlPath))
         {
@@ -38,11 +39,12 @@ public static class IosNoJitPatcher
         string fullSourcePath = Path.GetFullPath(sourceTmlPath);
         string originalGameDir = Path.GetDirectoryName(fullSourcePath)!;
         string tmlFileName = Path.GetFileName(fullSourcePath);
+        libraryFiles = IosPreparationFiles.LibraryFiles(originalGameDir, libraryFiles);
 
         progress?.Invoke("companions-relogic", "Finding game support libraries…", 0);
-        string? reLogicPath = FindCompanionAssembly(originalGameDir, null, "ReLogic.dll");
+        string? reLogicPath = FindCompanionAssembly(originalGameDir, null, "ReLogic.dll", libraryFiles);
         progress?.Invoke("companions-detour", "Finding compatibility libraries…", 2);
-        string? detourPath = FindCompanionAssembly(originalGameDir, compatibilityDirectory, "MonoMod.RuntimeDetour.dll");
+        string? detourPath = FindCompanionAssembly(originalGameDir, compatibilityDirectory, "MonoMod.RuntimeDetour.dll", libraryFiles);
 
         string[] normalizedHooks = preparedHookTargets?
             .Select(s => s.Trim())
@@ -80,7 +82,8 @@ public static class IosNoJitPatcher
                 originalGameDir,
                 compatibilityDirectory,
                 normalizedHooks,
-                progress);
+                progress,
+                libraryFiles);
 
             if (reLogicPath is not null)
             {
@@ -89,7 +92,8 @@ public static class IosNoJitPatcher
                     Path.Combine(stagingDir, "ReLogic.dll"),
                     originalGameDir,
                     compatibilityDirectory,
-                    progress);
+                    progress,
+                    libraryFiles);
             }
 
             if (detourPath is not null)
@@ -99,7 +103,8 @@ public static class IosNoJitPatcher
                     Path.Combine(stagingDir, "MonoMod.RuntimeDetour.dll"),
                     originalGameDir,
                     compatibilityDirectory,
-                    progress);
+                    progress,
+                    libraryFiles);
             }
 
             // The last cancellable progress notification precedes the publication boundary.
@@ -111,11 +116,11 @@ public static class IosNoJitPatcher
 
             if (Directory.Exists(cacheDir))
             {
-                Directory.Delete(cacheDir, recursive: true);
+                IosPreparationFiles.RemoveCache(noJitRoot, cacheKey);
             }
 
             Directory.Move(stagingDir, cacheDir);
-            PruneOldCaches(noJitRoot, cacheKey);
+            IosPreparationFiles.PruneCaches(noJitRoot, cacheKey);
 
             progress?.Invoke("complete", "Game preparation complete.", 100);
             Console.WriteLine($"[iOS No-JIT] Prepared cached assemblies ({totalPatches} patches) at {cacheDir}");
@@ -127,7 +132,7 @@ public static class IosNoJitPatcher
             {
                 try
                 {
-                    Directory.Delete(stagingDir, recursive: true);
+                    IosPreparationFiles.RemoveCache(noJitRoot, Path.GetFileName(stagingDir));
                 }
                 catch
                 {
@@ -143,10 +148,11 @@ public static class IosNoJitPatcher
         string? gameDirectory = null,
         string? compatibilityDirectory = null,
         IEnumerable<string>? preparedHookTargets = null,
-        Action<string, string, int>? progress = null)
+        Action<string, string, int>? progress = null,
+        string[]? libraryFiles = null)
     {
         progress?.Invoke("tml-resolver", "Finding tModLoader dependencies…", 15);
-        using var resolver = CreateResolver(sourcePath, gameDirectory, compatibilityDirectory);
+        using var resolver = CreateResolver(sourcePath, gameDirectory, compatibilityDirectory, libraryFiles);
         progress?.Invoke("tml-read", "Reading tModLoader assemblies…", 20);
         using var assembly = AssemblyDefinition.ReadAssembly(
             sourcePath,
@@ -164,10 +170,11 @@ public static class IosNoJitPatcher
         string outputPath,
         string? gameDirectory = null,
         string? compatibilityDirectory = null,
-        Action<string, string, int>? progress = null)
+        Action<string, string, int>? progress = null,
+        string[]? libraryFiles = null)
     {
         progress?.Invoke("relogic-resolver", "Finding game library dependencies…", 65);
-        using var resolver = CreateResolver(sourcePath, gameDirectory, compatibilityDirectory);
+        using var resolver = CreateResolver(sourcePath, gameDirectory, compatibilityDirectory, libraryFiles);
         progress?.Invoke("relogic-read", "Reading game support libraries…", 67);
         using var assembly = AssemblyDefinition.ReadAssembly(
             sourcePath,
@@ -185,10 +192,11 @@ public static class IosNoJitPatcher
         string outputPath,
         string? gameDirectory = null,
         string? compatibilityDirectory = null,
-        Action<string, string, int>? progress = null)
+        Action<string, string, int>? progress = null,
+        string[]? libraryFiles = null)
     {
         progress?.Invoke("detour-resolver", "Finding compatibility dependencies…", 78);
-        using var resolver = CreateResolver(sourcePath, gameDirectory, compatibilityDirectory);
+        using var resolver = CreateResolver(sourcePath, gameDirectory, compatibilityDirectory, libraryFiles);
         progress?.Invoke("detour-read", "Reading compatibility libraries…", 80);
         using var assembly = AssemblyDefinition.ReadAssembly(
             sourcePath,
@@ -1457,8 +1465,10 @@ public static class IosNoJitPatcher
         }
     }
 
-    private static DefaultAssemblyResolver CreateResolver(string sourcePath, string? gameDir, string? compatDir)
+    private static DefaultAssemblyResolver CreateResolver(string sourcePath, string? gameDir, string? compatDir,
+        string[]? libraryFiles)
     {
+        libraryFiles = IosPreparationFiles.LibraryFiles(gameDir ?? Path.GetDirectoryName(Path.GetFullPath(sourcePath)), libraryFiles);
         var resolver = new DefaultAssemblyResolver();
         var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1478,22 +1488,16 @@ public static class IosNoJitPatcher
         // The iOS bundle keeps BCL assemblies in runtime/bcl, apart from the launcher.
         AddDir(Path.GetDirectoryName(typeof(object).Assembly.Location));
 
-        if (!string.IsNullOrWhiteSpace(gameDir))
+        foreach (string libraryFile in libraryFiles)
         {
-            string libraries = Path.Combine(gameDir, "Libraries");
-            if (Directory.Exists(libraries))
-            {
-                foreach (string sub in Directory.EnumerateDirectories(libraries, "*", SearchOption.AllDirectories))
-                {
-                    AddDir(sub);
-                }
-            }
+            AddDir(Path.GetDirectoryName(libraryFile));
         }
 
         return resolver;
     }
 
-    private static string? FindCompanionAssembly(string gameDir, string? compatDir, string fileName)
+    private static string? FindCompanionAssembly(string gameDir, string? compatDir, string fileName,
+        string[] libraryFiles)
     {
         if (!string.IsNullOrWhiteSpace(compatDir))
         {
@@ -1516,15 +1520,10 @@ public static class IosNoJitPatcher
             return Path.GetFullPath(inBase);
         }
 
-        string libraries = Path.Combine(gameDir, "Libraries");
-        if (Directory.Exists(libraries))
+        foreach (string path in libraryFiles)
         {
-            var match = Directory.EnumerateFiles(libraries, fileName, SearchOption.AllDirectories)
-                .FirstOrDefault(p => !p.Contains($"{Path.DirectorySeparatorChar}ref{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase));
-            if (match is not null)
-            {
-                return Path.GetFullPath(match);
-            }
+            if (string.Equals(Path.GetFileName(path), fileName, StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+                return path;
         }
 
         return null;
@@ -1567,26 +1566,6 @@ public static class IosNoJitPatcher
         byte[] fileHash = SHA256.HashData(stream);
         target.AppendData(fileHash);
         target.AppendData(Encoding.UTF8.GetBytes("\n"));
-    }
-
-    private static void PruneOldCaches(string noJitRoot, string keepKey)
-    {
-        try
-        {
-            foreach (string dir in Directory.EnumerateDirectories(noJitRoot))
-            {
-                string name = Path.GetFileName(dir);
-                if (!string.Equals(name, keepKey, StringComparison.OrdinalIgnoreCase) &&
-                    !name.StartsWith(".staging-", StringComparison.Ordinal))
-                {
-                    Directory.Delete(dir, recursive: true);
-                }
-            }
-        }
-        catch
-        {
-            // Non-fatal cache pruning.
-        }
     }
 
     private static void WriteAssembly(AssemblyDefinition assembly, string outputPath)

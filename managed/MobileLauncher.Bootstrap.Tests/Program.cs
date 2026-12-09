@@ -10,7 +10,9 @@ var tests = new (string Name, Action Test)[]
     ("An indexed exact version wins over a direct fallback", IndexedExactBeforeFallback),
     ("Reference assemblies are rejected in direct and indexed locations", RejectReferenceAssemblies),
     ("Library discovery never loads unrelated or requested assemblies", MetadataOnlyDiscovery),
-    ("Malformed candidates and wrong public keys cannot win resolution", InvalidCandidates)
+    ("Malformed candidates and wrong public keys cannot win resolution", InvalidCandidates),
+    ("Supplied inventory is authoritative, including an empty snapshot", SuppliedInventoryIsAuthoritative),
+    ("iOS inventory preserves direct, exact-version and platform priority", IosInventoryPreservesPriority)
 };
 int failed = 0;
 foreach (var (name, test) in tests)
@@ -50,6 +52,57 @@ static void DirectMatchDefersIndex()
     const string later = "ResolverFixture.AddedLater";
     var addedLater = WriteAssembly(Path.Combine(fixture.Libraries, "later"), later);
     Equal(addedLater, resolver.FindAssemblyPath(Request(later)), "Direct lookups must defer library indexing");
+}
+
+static void SuppliedInventoryIsAuthoritative()
+{
+    using var fixture = new Fixture();
+    const string listedName = "ResolverFixture.Listed";
+    const string unlistedName = "ResolverFixture.Unlisted";
+    var listed = WriteAssembly(Path.Combine(fixture.Libraries, "listed"), listedName);
+    WriteAssembly(Path.Combine(fixture.Libraries, "unlisted"), unlistedName);
+    using var resolver = new GameAssemblyResolver(fixture.Game, fixture.Compatibility, fixture.Override, [listed]);
+    Equal(listed, resolver.FindAssemblyPath(Request(listedName)), "The supplied candidate must resolve");
+    Equal(null, resolver.FindAssemblyPath(Request(unlistedName)), "A supplied inventory must not trigger a later directory scan");
+
+    using var empty = new GameAssemblyResolver(fixture.Game, fixture.Compatibility, fixture.Override, []);
+    Equal(null, empty.FindAssemblyPath(Request(listedName)), "An empty inventory must remain empty even when the directory has DLLs");
+}
+
+static void IosInventoryPreservesPriority()
+{
+    string? previousIos = Environment.GetEnvironmentVariable("TML_IOS");
+    Environment.SetEnvironmentVariable("TML_IOS", "1");
+    try
+    {
+        using var fixture = new Fixture();
+        const string name = "ResolverFixture.SnapshotPriority";
+        var fallback = WriteAssembly(fixture.Override, name, new Version(1, 0, 0, 0));
+        var directExact = WriteAssembly(fixture.Game, name, new Version(3, 0, 0, 0));
+        var generic = WriteAssembly(Path.Combine(fixture.Libraries, "generic"), name, new Version(3, 0, 0, 0));
+        var reference = WriteAssembly(Path.Combine(fixture.Libraries, "runtimes", "ios-arm64", "reference-marked"),
+            name, new Version(3, 0, 0, 0), referenceAssembly: true);
+        var apple = WriteAssembly(Path.Combine(fixture.Libraries, "runtimes", "osx", "implementation"),
+            name, new Version(3, 0, 0, 0));
+        using var resolver = new GameAssemblyResolver(fixture.Game, fixture.Compatibility, fixture.Override,
+            [reference, generic, apple]);
+        Equal(directExact, resolver.FindAssemblyPath(Request(name, new Version(3, 0, 0, 0))),
+            "A direct exact version must win over indexed platform variants");
+        File.Delete(directExact);
+        Equal(apple, resolver.FindAssemblyPath(Request(name, new Version(3, 0, 0, 0))),
+            "An indexed Apple exact version must beat a direct fallback and a generic exact version; references must be skipped");
+        Equal(fallback, resolver.FindAssemblyPath(Request(name, new Version(4, 0, 0, 0))),
+            "An absent exact version must still prefer the direct override fallback");
+
+        bool rejected = false;
+        try { using var missing = new GameAssemblyResolver(fixture.Game); }
+        catch (ArgumentException) { rejected = true; }
+        Assert(rejected, "An iOS resolver must require a prepared inventory instead of entering managed recursive discovery");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("TML_IOS", previousIos);
+    }
 }
 
 static void IndexedExactBeforeFallback()

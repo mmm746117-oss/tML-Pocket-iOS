@@ -14,6 +14,7 @@ try
     TestManagedHookSlotBasics();
     TestCecilPatcherEndToEnd(tempRoot);
     TestPreparationFailureRecovery(tempRoot);
+    TestPreparationLibrarySnapshot(tempRoot);
     if (args.Length != 0)
     {
         if (args.Length != 2 || args[0] != "--release-assembly")
@@ -429,6 +430,107 @@ static void TestPreparationFailureRecovery(string tempRoot)
     Assert(!Directory.EnumerateFileSystemEntries(Path.Combine(invalidCache, "ios-nojit")).Any(),
         "An assembly read failure must not publish a cache or leave staging files");
     Console.WriteLine("[PASS] TestPreparationFailureRecovery");
+}
+
+static void TestPreparationLibrarySnapshot(string tempRoot)
+{
+    string game = Path.Combine(tempRoot, "snapshot-game");
+    string libraries = Path.Combine(game, "Libraries");
+    string compatibility = Path.Combine(tempRoot, "snapshot-compatibility");
+    string reLogic = Path.Combine(libraries, "ReLogic", "1.0.0", "ReLogic.dll");
+    string referenceReLogic = Path.Combine(libraries, "ReLogic", "ref", "ReLogic.dll");
+    string dependency = Path.Combine(libraries, "Snapshot.Social", "lib", "Snapshot.Social.dll");
+    string referenceDependency = Path.Combine(libraries, "Snapshot.Social", "ref", "Snapshot.Social.dll");
+    foreach (string file in new[] { reLogic, referenceReLogic, dependency, referenceDependency })
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+    Directory.CreateDirectory(compatibility);
+    CreateFixtureReLogic(reLogic);
+    File.WriteAllText(referenceReLogic, "A ref-directory companion must not be selected.");
+    CreateFixtureRuntimeDetour(Path.Combine(compatibility, "MonoMod.RuntimeDetour.dll"));
+    File.WriteAllText(Path.Combine(game, "MonoMod.RuntimeDetour.dll"), "Compatibility must precede the game root.");
+    WriteSocialDependency(dependency, 37);
+    WriteSocialDependency(referenceDependency, 99);
+    string source = Path.Combine(game, "tModLoader.dll");
+    WriteSocialSource(source);
+    string[] snapshot = [referenceReLogic, referenceDependency, reLogic, dependency];
+
+    var prepared = IosNoJitPatcher.PrepareCachedAssemblies(source, Path.Combine(tempRoot, "snapshot-cache"),
+        compatibility, libraryFiles: snapshot);
+    Assert(File.Exists(Path.Combine(prepared.CacheDirectory, "ReLogic.dll")),
+        "The supplied inventory must locate a nested companion while excluding ref directories");
+    using (var module = ModuleDefinition.ReadModule(prepared.PatchedTmlPath))
+    {
+        var initialize = module.GetType("Terraria.Social.SocialAPI").Methods.Single(m => m.Name == "Initialize");
+        Assert(initialize.Body.Instructions[1].Operand is int value && value == 37,
+            "Cecil must resolve the implementation dependency from the snapshot, not its ref-directory sibling");
+    }
+    var fallback = IosNoJitPatcher.PrepareCachedAssemblies(source, Path.Combine(tempRoot, "snapshot-host-cache"), compatibility);
+    Assert(Path.GetFileName(prepared.CacheDirectory) == Path.GetFileName(fallback.CacheDirectory),
+        "Equivalent native and host inventories must retain the existing cache key");
+    Assert(File.ReadAllBytes(prepared.PatchedTmlPath).SequenceEqual(File.ReadAllBytes(fallback.PatchedTmlPath)),
+        "Supplying an inventory must not change the IL transformation");
+
+    foreach (var (label, files) in new[] { ("empty", Array.Empty<string>()), ("ref-only", new[] { referenceDependency }) })
+    {
+        string cache = Path.Combine(tempRoot, "snapshot-" + label + "-cache");
+        bool rejected = false;
+        try
+        {
+            IosNoJitPatcher.PrepareCachedAssemblies(source, cache, compatibility, libraryFiles: files);
+        }
+        catch (AssemblyResolutionException)
+        {
+            rejected = true;
+        }
+        Assert(rejected, "Cecil must not discover dependency directories omitted from the supplied inventory");
+        Assert(!Directory.EnumerateFileSystemEntries(Path.Combine(cache, "ios-nojit")).Any(),
+            "A missing snapshot dependency must not publish or retain partial cache files");
+    }
+
+    string? previousIos = Environment.GetEnvironmentVariable("TML_IOS");
+    bool missingInventoryRejected = false;
+    try
+    {
+        Environment.SetEnvironmentVariable("TML_IOS", "1");
+        IosNoJitPatcher.PrepareCachedAssemblies(source, Path.Combine(tempRoot, "missing-ios-snapshot"), compatibility);
+    }
+    catch (InvalidOperationException exception) when (exception.Message.Contains("native library file inventory"))
+    {
+        missingInventoryRejected = true;
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("TML_IOS", previousIos);
+    }
+    Assert(missingInventoryRejected, "The iOS path must refuse a missing native inventory instead of enumerating directories");
+    Console.WriteLine("[PASS] TestPreparationLibrarySnapshot");
+
+    static void WriteSocialDependency(string path, int noneValue)
+    {
+        using var assembly = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("Snapshot.Social", new Version(1, 0, 0, 0)),
+            "Snapshot.Social.dll", ModuleKind.Dll);
+        AddEnum(assembly.MainModule, "Snapshot.Support", "SocialMode", ("None", noneValue), ("Steam", 1));
+        assembly.Write(path);
+    }
+
+    static void WriteSocialSource(string path)
+    {
+        using var assembly = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("tModLoader", new Version(1, 4, 4, 9)),
+            "tModLoader.dll", ModuleKind.Dll);
+        var module = assembly.MainModule;
+        var dependencyName = new AssemblyNameReference("Snapshot.Social", new Version(1, 0, 0, 0));
+        module.AssemblyReferences.Add(dependencyName);
+        var socialMode = new TypeReference("Snapshot.Support", "SocialMode", module, dependencyName, valueType: true);
+        var nullable = new GenericInstanceType(module.ImportReference(typeof(Nullable<>)));
+        nullable.GenericArguments.Add(socialMode);
+        var socialApi = AddType(module, "Terraria.Social", "SocialAPI");
+        var initialize = new MethodDefinition("Initialize", Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Static,
+            module.TypeSystem.Void);
+        initialize.Parameters.Add(new ParameterDefinition("mode", Mono.Cecil.ParameterAttributes.None, nullable));
+        initialize.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        socialApi.Methods.Add(initialize);
+        assembly.Write(path);
+    }
 }
 
 static void VerifyDetourCtorSuppressesFinalizer(Assembly detourAsm, string typeName)

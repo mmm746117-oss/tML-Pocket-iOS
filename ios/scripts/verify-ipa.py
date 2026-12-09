@@ -41,6 +41,13 @@ with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(sys.argv[1]) as ipa:
                  "launcher/MobileLauncher.Ios.dll", "launcher/MobileLauncher.Bootstrap.dll", "qualification.zip",
                  "pocket-desktop-inventory-v1.txt", "pocket-reference-artwork.tsv"):
         need((app / name).stat().st_size > 0, f"Missing {name}")
+    exports = run("xcrun", "nm", "-gU", str(libs / "libmain.dylib"))
+    for symbol in ("tml_ios_library_inventory_create", "tml_ios_library_inventory_count",
+                   "tml_ios_library_inventory_path", "tml_ios_library_inventory_error",
+                   "tml_ios_library_inventory_destroy", "tml_ios_remove_preparation_cache",
+                   "tml_ios_prune_preparation_caches"):
+        need(re.search(r"\b_" + re.escape(symbol) + r"$", exports, re.MULTILINE),
+             f"Missing managed preparation export: {symbol}")
     for image in [app / info["CFBundleExecutable"], *sorted(libs.glob("*.dylib"))]:
         need(run("xcrun", "lipo", str(image), "-archs") == "arm64", f"Unexpected architecture in {image.name}")
         platform = run("xcrun", "vtool", "-show-build", str(image))

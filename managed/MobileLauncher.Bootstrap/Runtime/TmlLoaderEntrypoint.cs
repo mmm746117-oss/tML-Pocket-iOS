@@ -21,7 +21,8 @@ public sealed class TmlLoaderEntrypoint
         bool UseCecil,
         Assembly? SupportAssembly,
         string LoadAssemblyPath,
-        string? OverrideDirectory);
+        string? OverrideDirectory,
+        string[] LibraryFiles);
 
     public void PrepareIosAssemblies(string assemblyPath, IAndroidBridge bridge, Assembly iosSupportAssembly)
     {
@@ -41,6 +42,10 @@ public sealed class TmlLoaderEntrypoint
         Assembly? iosAssembly = null;
         string loadPath = sourcePath;
         string? overrideDirectory = null;
+        IosCheckpoint("game-prepare-library-inventory-begin");
+        bridge.SetStartupStatus("Preparing tModLoader", "Finding installed game libraries…", 0);
+        string[] libraryFiles = IosLibraryInventory.Read(Path.Combine(Path.GetDirectoryName(sourcePath)!, "Libraries"));
+        IosCheckpoint("game-prepare-library-inventory-ready");
         if (useCecil)
         {
             IosCheckpoint("game-prepare-cecil");
@@ -54,11 +59,11 @@ public sealed class TmlLoaderEntrypoint
             string compatibilityDirectory = GetCompatibilityDirectory();
             IosCheckpoint("game-prepare-call-patcher");
             (loadPath, overrideDirectory) = PrepareIosNoJit(
-                iosAssembly, sourcePath, compatibilityDirectory, bridge);
+                iosAssembly, sourcePath, compatibilityDirectory, bridge, libraryFiles);
         }
 
         _iosPreparation = new IosAssemblyPreparation(sourcePath, noJit, useCecil,
-            iosAssembly, loadPath, overrideDirectory);
+            iosAssembly, loadPath, overrideDirectory, libraryFiles);
         IosCheckpoint("game-preparation-ready");
     }
 
@@ -94,6 +99,7 @@ public sealed class TmlLoaderEntrypoint
             string loadAssemblyPath = originalAssemblyPath;
             string? overrideDirectory = null;
             Assembly? iosAssembly = null;
+            string[]? libraryFiles = null;
 
             if (isIos)
             {
@@ -107,6 +113,7 @@ public sealed class TmlLoaderEntrypoint
                 loadAssemblyPath = prepared.LoadAssemblyPath;
                 overrideDirectory = prepared.OverrideDirectory;
                 iosAssembly = prepared.SupportAssembly;
+                libraryFiles = prepared.LibraryFiles;
                 if (useIosCecil && iosAssembly is not null)
                 {
                     IosCheckpoint("game-configure-bridge");
@@ -114,7 +121,7 @@ public sealed class TmlLoaderEntrypoint
                 }
             }
 
-            using var dependencies = new GameAssemblyResolver(originalAssemblyDirectory, monoModPath, overrideDirectory);
+            using var dependencies = new GameAssemblyResolver(originalAssemblyDirectory, monoModPath, overrideDirectory, libraryFiles);
             if (useIosCecil && !string.IsNullOrWhiteSpace(overrideDirectory))
             {
                 // Preload patched companion assemblies so FNA/tML worker-thread Type.GetType()
@@ -280,7 +287,8 @@ public sealed class TmlLoaderEntrypoint
         Assembly iosAssembly,
         string originalAssemblyPath,
         string monoModPath,
-        IAndroidBridge bridge)
+        IAndroidBridge bridge,
+        string[] libraryFiles)
     {
         IosCheckpoint("game-prepare-resolve-patcher");
         var patcherType = iosAssembly.GetType("MobileLauncher.Ios.IosNoJitPatcher", throwOnError: true)!;
@@ -293,7 +301,7 @@ public sealed class TmlLoaderEntrypoint
         var result = prepareMethod.Invoke(null, new object?[]
         {
             originalAssemblyPath, bridge.CacheDirectory, monoModPath, null,
-            progress
+            progress, libraryFiles
         })!;
         IosCheckpoint("game-prepare-read-result");
         string patchedTmlPath = (string)result.GetType().GetProperty("PatchedTmlPath")!.GetValue(result)!;

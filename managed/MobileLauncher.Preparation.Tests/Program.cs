@@ -21,8 +21,18 @@ try
     // Select the iOS compatibility branch; this remains an ordinary host .NET process.
     Environment.SetEnvironmentVariable("TML_IOS", "1");
     Environment.SetEnvironmentVariable("TML_IOS_NOJIT", "1");
-    var source = WriteFixture(Path.Combine(root, "game"), "tModLoader");
-    TestPreparation("synthetic", source, Path.Combine(root, "synthetic-cache"), checkpoints);
+    var game = Path.Combine(root, "game");
+    var libraries = Path.Combine(game, "Libraries");
+    var dependency = WriteModeFixture(Path.Combine(libraries, "vendor é", "音楽\nruntime"),
+        "Preparation.ArbitraryDependency." + Guid.NewGuid().ToString("N"));
+    var reLogic = WriteReLogicFixture(Path.Combine(libraries, "relogic", "1.0.0", "lib", "net8.0"));
+    var referenceDirectory = Path.Combine(libraries, "000", "ref");
+    Directory.CreateDirectory(referenceDirectory);
+    File.WriteAllText(Path.Combine(referenceDirectory, "ReLogic.dll"), "reference-directory decoy must never be opened");
+    var source = WriteFixture(game, "tModLoader", dependency);
+    var prepared = TestPreparation("nested synthetic package", source, Path.Combine(root, "synthetic-cache"), checkpoints);
+    VerifyNestedPreparation(prepared, reLogic);
+    TestInventoryFailure(Path.Combine(root, "invalid-inventory"), checkpoints);
     TestCompanionNameResolution(Path.Combine(root, "companions"));
     if (args.Length == 4)
         TestPreparation("official release", Path.GetFullPath(args[3]), Path.Combine(root, "release-cache"), checkpoints);
@@ -34,7 +44,7 @@ finally
     Directory.Delete(root, recursive: true);
 }
 
-static void TestPreparation(string label, string source, string cache, Checkpoints checkpoints)
+static string TestPreparation(string label, string source, string cache, Checkpoints checkpoints)
 {
     var sourceHash = Hash(source);
     var sourceVerifier = VerifierInstructions(source);
@@ -52,7 +62,8 @@ static void TestPreparation(string label, string source, string cache, Checkpoin
         var cold = new TmlLoaderEntrypoint();
         Task.Run(() => cold.PrepareIosAssemblies(source, bridge, supportAssembly)).GetAwaiter().GetResult();
         var stages = checkpoints.Read();
-        AssertOrdered(stages, "game-prepare-cecil", "game-prepare-resolve-patcher", "game-prepare-invoke-patcher",
+        AssertOrdered(stages, "game-prepare-library-inventory-begin", "game-prepare-library-inventory-ready",
+            "game-prepare-cecil", "game-prepare-resolve-patcher", "game-prepare-invoke-patcher",
             "game-prepare-companions-relogic", "game-prepare-hash-tml", "game-prepare-tml-read",
             "game-prepare-tml-patch", "game-prepare-tml-write", "game-prepare-complete",
             "game-prepare-read-result", "game-preparation-ready");
@@ -70,14 +81,18 @@ static void TestPreparation(string label, string source, string cache, Checkpoin
         var warm = new TmlLoaderEntrypoint();
         Task.Run(() => warm.PrepareIosAssemblies(source, bridge, supportAssembly)).GetAwaiter().GetResult();
         stages = checkpoints.Read();
-        AssertOrdered(stages, "game-prepare-invoke-patcher", "game-prepare-cache-hit", "game-prepare-read-result", "game-preparation-ready");
+        AssertOrdered(stages, "game-prepare-library-inventory-begin", "game-prepare-library-inventory-ready",
+            "game-prepare-invoke-patcher", "game-prepare-cache-hit", "game-prepare-read-result", "game-preparation-ready");
         Assert(!stages.Contains("game-prepare-tml-read") && !stages.Contains("game-prepare-tml-write"),
             "A warm Bootstrap preparation must reuse the completed cache");
         Assert(bridge.Statuses.Count > 0 && bridge.Statuses[^1].Percent == 100, "Warm preparation lost its completion callback");
         Assert(sourceHash.SequenceEqual(Hash(source)), "Preparation modified the imported source assembly");
-        Assert(!loadedPaths.Any(path => path == source || path.StartsWith(cache + Path.DirectorySeparatorChar, StringComparison.Ordinal)),
-            "Preparation loaded an imported or prepared game assembly into the runtime");
-        Console.WriteLine($"PASS {label}: real Bootstrap/support-assembly/patcher handoff, worker progress, verifier, cold/warm cache");
+        string libraryPrefix = Path.Combine(Path.GetDirectoryName(source)!, "Libraries") + Path.DirectorySeparatorChar;
+        Assert(!loadedPaths.Any(path => path == source || path.StartsWith(cache + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+            path.StartsWith(libraryPrefix, StringComparison.Ordinal)),
+            "Preparation loaded an imported, nested dependency or prepared game assembly into the runtime");
+        Console.WriteLine($"PASS {label}: native inventory, real Bootstrap/patcher handoff, worker progress, verifier, cold/warm cache, no game assembly loads");
+        return prepared;
     }
     finally
     {
@@ -96,7 +111,7 @@ static void TestCompanionNameResolution(string root)
     string newName = "Preparation.New." + Guid.NewGuid().ToString("N");
     WriteFixture(game, newName);
     string patchedPath = WriteFixture(patched, newName);
-    using var resolver = new GameAssemblyResolver(game, AppContext.BaseDirectory, patched);
+    using var resolver = new GameAssemblyResolver(game, AppContext.BaseDirectory, patched, []);
     var reused = AssemblyLoadContext.Default.LoadFromAssemblyName(new AssemblyName(existingName));
     Assert(ReferenceEquals(existing, reused), "Targeted name loading must preserve an already loaded companion");
     var fresh = AssemblyLoadContext.Default.LoadFromAssemblyName(new AssemblyName(newName));
@@ -104,7 +119,7 @@ static void TestCompanionNameResolution(string root)
     Console.WriteLine("PASS targeted companion lookup reuses loaded identity and prefers the prepared cache when absent");
 }
 
-static string WriteFixture(string directory, string name)
+static string WriteFixture(string directory, string name, string? dependencyPath = null)
 {
     Directory.CreateDirectory(directory);
     using var assembly = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition(name, new Version(1, 0, 0, 0)),
@@ -123,9 +138,104 @@ static string WriteFixture(string directory, string name)
     check.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
     verifier.Methods.Add(check);
     module.Types.Add(verifier);
+    if (dependencyPath is not null)
+    {
+        // Force Cecil to resolve an arbitrary library from its native-inventory
+        // search directories while rewriting the SocialAPI nullable-enum argument.
+        using var dependency = AssemblyDefinition.ReadAssembly(dependencyPath);
+        var mode = module.ImportReference(dependency.MainModule.GetType("PreparationFixture.Mode"));
+        var nullableMode = new GenericInstanceType(module.ImportReference(typeof(Nullable<>)));
+        nullableMode.GenericArguments.Add(mode);
+        var social = new TypeDefinition("Terraria.Social", "SocialAPI", Mono.Cecil.TypeAttributes.Public, module.TypeSystem.Object);
+        var initialize = new MethodDefinition("Initialize", Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Static,
+            module.TypeSystem.Void);
+        initialize.Parameters.Add(new ParameterDefinition("mode", Mono.Cecil.ParameterAttributes.None, nullableMode));
+        initialize.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        social.Methods.Add(initialize);
+        module.Types.Add(social);
+    }
     string path = Path.Combine(directory, name + ".dll");
     assembly.Write(path);
     return path;
+}
+
+static string WriteModeFixture(string directory, string name)
+{
+    Directory.CreateDirectory(directory);
+    using var assembly = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition(name, new Version(1, 0, 0, 0)),
+        name + ".dll", ModuleKind.Dll);
+    var module = assembly.MainModule;
+    var mode = new TypeDefinition("PreparationFixture", "Mode",
+        Mono.Cecil.TypeAttributes.Public | Mono.Cecil.TypeAttributes.Sealed, module.ImportReference(typeof(Enum)));
+    mode.Fields.Add(new FieldDefinition("value__", Mono.Cecil.FieldAttributes.Public |
+        Mono.Cecil.FieldAttributes.SpecialName | Mono.Cecil.FieldAttributes.RTSpecialName, module.TypeSystem.Int32));
+    mode.Fields.Add(new FieldDefinition("None", Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static |
+        Mono.Cecil.FieldAttributes.Literal | Mono.Cecil.FieldAttributes.HasDefault, mode) { Constant = 23 });
+    module.Types.Add(mode);
+    string path = Path.Combine(directory, name + ".dll");
+    assembly.Write(path);
+    return path;
+}
+
+static string WriteReLogicFixture(string directory)
+{
+    Directory.CreateDirectory(directory);
+    using var assembly = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("ReLogic", new Version(1, 0, 0, 0)),
+        "ReLogic.dll", ModuleKind.Dll);
+    var module = assembly.MainModule;
+    var window = new TypeDefinition("ReLogic.OS.OSX", "WindowService", Mono.Cecil.TypeAttributes.Public, module.TypeSystem.Object);
+    var setIcon = new MethodDefinition("SetIcon", Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Static,
+        module.TypeSystem.Void);
+    setIcon.Body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "unpatched-window-icon"));
+    setIcon.Body.Instructions.Add(Instruction.Create(OpCodes.Pop));
+    setIcon.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+    window.Methods.Add(setIcon);
+    module.Types.Add(window);
+    string path = Path.Combine(directory, "ReLogic.dll");
+    assembly.Write(path);
+    return path;
+}
+
+static void VerifyNestedPreparation(string prepared, string originalReLogic)
+{
+    using var tml = ModuleDefinition.ReadModule(prepared);
+    var social = tml.GetType("Terraria.Social.SocialAPI").Methods.Single(m => m.Name == "Initialize");
+    Assert(social.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldc_I4 && i.Operand is int value && value == 23),
+        "Cecil did not resolve the arbitrary nested dependency and use its enum constant");
+    string patchedReLogic = Path.Combine(Path.GetDirectoryName(prepared)!, "ReLogic.dll");
+    Assert(File.Exists(patchedReLogic), "The nested ReLogic library was not prepared");
+    using var original = ModuleDefinition.ReadModule(originalReLogic);
+    using var rewritten = ModuleDefinition.ReadModule(patchedReLogic);
+    var originalIcon = original.GetType("ReLogic.OS.OSX.WindowService").Methods.Single(m => m.Name == "SetIcon");
+    var rewrittenIcon = rewritten.GetType("ReLogic.OS.OSX.WindowService").Methods.Single(m => m.Name == "SetIcon");
+    Assert(originalIcon.Body.Instructions.Count == 3 && rewrittenIcon.Body.Instructions.Count == 1 &&
+        rewrittenIcon.Body.Instructions[0].OpCode == OpCodes.Ret,
+        "The real nested ReLogic companion must be patched without changing its imported source");
+    Console.WriteLine("PASS nested ReLogic and arbitrary dependency resolution through the native inventory, including UTF-8/newline paths");
+}
+
+static void TestInventoryFailure(string root, Checkpoints checkpoints)
+{
+    var source = WriteFixture(root, "tModLoader");
+    File.WriteAllText(Path.Combine(root, "Libraries"), "not a directory");
+    var bridge = new PreparationBridge(root, Path.Combine(root, "cache"), Environment.CurrentManagedThreadId);
+    checkpoints.Reset();
+    bool failed = false;
+    try
+    {
+        var entrypoint = new TmlLoaderEntrypoint();
+        Task.Run(() => entrypoint.PrepareIosAssemblies(source, bridge, typeof(IosNoJitPatcher).Assembly)).GetAwaiter().GetResult();
+    }
+    catch (IOException error)
+    {
+        failed = error.Message.Contains("inventory", StringComparison.OrdinalIgnoreCase);
+    }
+    Assert(failed, "A native inventory error must reach the caller instead of publishing an empty inventory");
+    var stages = checkpoints.Read();
+    Assert(stages.Contains("game-prepare-library-inventory-begin") &&
+        !stages.Contains("game-prepare-library-inventory-ready") && !stages.Contains("game-prepare-invoke-patcher"),
+        "Inventory failure must stop before patching or readiness");
+    Console.WriteLine("PASS native inventory failure stops preparation with a readable error");
 }
 
 static byte[] Hash(string path)
@@ -172,6 +282,8 @@ sealed class Checkpoints
     {
         nint handle = NativeLibrary.Load(path);
         NativeLibrary.SetDllImportResolver(typeof(TmlLoaderEntrypoint).Assembly,
+            (name, _, _) => name == "main" ? handle : nint.Zero);
+        NativeLibrary.SetDllImportResolver(typeof(IosNoJitPatcher).Assembly,
             (name, _, _) => name == "main" ? handle : nint.Zero);
         _reset = Marshal.GetDelegateForFunctionPointer<ResetFunction>(NativeLibrary.GetExport(handle, "tml_test_reset_checkpoints"));
         _count = Marshal.GetDelegateForFunctionPointer<CountFunction>(NativeLibrary.GetExport(handle, "tml_test_checkpoint_count"));

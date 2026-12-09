@@ -152,8 +152,14 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.fetch_tml_references != false }}
         run: |
           mkdir -p build/preparation-tests
-          cc -std=c11 -Wall -Wextra -Werror -dynamiclib managed/MobileLauncher.Preparation.Tests/checkpoint-shim.c -o build/preparation-tests/libcheckpoint-shim.dylib
+          cc -std=c11 -Wall -Wextra -Werror -fPIC -c managed/MobileLauncher.Preparation.Tests/checkpoint-shim.c -o build/preparation-tests/checkpoint-shim.o
+          c++ -std=c++17 -Wall -Wextra -Werror -dynamiclib -Iios/native/include ios/native/src/ios_library_inventory.cpp build/preparation-tests/checkpoint-shim.o -o build/preparation-tests/libcheckpoint-shim.dylib
           dotnet run --project managed/MobileLauncher.Preparation.Tests -c Release -- --native-shim build/preparation-tests/libcheckpoint-shim.dylib --release-assembly build/game-references/tModLoader.dll
+
+      - name: Verify native library discovery and preparation cache cleanup
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -Iios/native/include ios/native/src/ios_library_inventory.cpp ios/tests/LibraryInventoryTests.cpp -o "$RUNNER_TEMP/tml-library-inventory-tests"
+          "$RUNNER_TEMP/tml-library-inventory-tests"
 
       - name: Build unsigned iOS IPA
         env:

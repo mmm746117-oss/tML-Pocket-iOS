@@ -74,6 +74,7 @@ include(cmake/Fna3dIos.cmake)
 # Native iOS CoreCLR host, UIKit bridge, No-JIT touch overlay, and MonoMod W^X memory helpers.
 add_library(main SHARED
     src/ios_coreclr.cpp
+    src/ios_library_inventory.cpp
     src/ios_monomod.cpp
     src/ios_bridge.mm
     src/ios_touch_overlay.mm
