@@ -1563,12 +1563,24 @@ final class IosLauncherState {
         case "interpreter":
             interpMode = 3
         case "jit":
-            interpMode = jitActive ? 0 : 3
+            // Force JIT is a requirement, not permission to fall back silently.
+            // The native host refuses the request if the debug flag is clear.
+            interpMode = 0
+            if !jitActive {
+                appendLog("[Launcher] Force JIT requested without a debug-authorized process; native startup will refuse this request.")
+            }
         default:
-            let previousJitFailed = tml_ios_previous_jit_startup_incomplete(docsDir.path) != 0
-            interpMode = jitActive && !previousJitFailed ? 0 : 3
-            if jitActive && previousJitFailed {
-                appendLog("[Launcher] Automatic mode is using the interpreter because the previous JIT startup did not complete. Select JIT explicitly in a fresh process to retry.")
+            let initializedMode = tml_ios_initialized_interp_mode()
+            if initializedMode >= 0 {
+                // CoreCLR cannot be unloaded. Repeated tests and game launches
+                // in Automatic mode must retain the runtime chosen on cold boot.
+                interpMode = initializedMode
+            } else {
+                let previousJitFailed = tml_ios_previous_jit_startup_incomplete(docsDir.path) != 0
+                interpMode = jitActive && !previousJitFailed ? 0 : 3
+                if jitActive && previousJitFailed {
+                    appendLog("[Launcher] Automatic mode is using the interpreter because the previous JIT startup did not complete. Select JIT explicitly in a fresh process to retry.")
+                }
             }
         }
         let scalePct = (prefs["renderResolutionPercent"] as? Int) ?? 100

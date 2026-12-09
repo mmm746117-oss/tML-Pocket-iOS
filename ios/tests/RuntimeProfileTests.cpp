@@ -66,6 +66,7 @@ void verify_profile(const std::string& bundle, int mode, const std::string& nati
     fresh_process();
     require(ensure_coreclr_initialized(bundle, mode), "Selected runtime profile did not initialize");
     require(initializations == 1, "Runtime was not initialized exactly once");
+    require(tml_ios_initialized_interp_mode() == mode, "Initialized runtime mode was not exposed accurately");
     require(std::string(getenv("TML_IOS_RUNTIME_NATIVE_DIR")) == native, "Managed resolver received the wrong runtime directory");
     require(std::string(getenv("TML_IOS_RUNTIME_BCL_DIR")) == bcl, "Runtime BCL directory is wrong");
     require(std::string(getenv("TML_IOS_RUNTIME_FLAVOR")) == (mode == 0 ? "jit" : "interpreter"), "Wrong runtime flavor");
@@ -191,10 +192,21 @@ int main() {
                 "Latest cold startup trace was not isolated from previous profile");
         }
         debugged = 0;
-        require(resolve_effective_interp_mode(bundle, 0) == 3, "A non-debugged process did not select the interpreter");
-        verify_profile(bundle, resolve_effective_interp_mode(bundle, 0),
-            bundle + "/Frameworks/Interpreter", bundle + "/runtime/interpreter/bcl");
+        fresh_process();
+        require(tml_ios_initialized_interp_mode() == -1, "Cold process reported an initialized runtime");
+        require(tml_ios_prepare_runtime(bundle.c_str(), root, root, 0, 1) == -4,
+            "Force JIT silently selected another runtime without debug authorization");
+        require(loads.empty() && initializations == 0 && !g_initialization_attempted,
+            "Rejected Force JIT request touched runtime libraries");
+        require(std::string(tml_ios_last_error()).find("debug-authorized process") != std::string::npos,
+            "Rejected Force JIT request did not explain the missing authorization");
+        require(!ensure_coreclr_initialized(bundle, 0) && loads.empty(),
+            "Direct initialization bypassed the JIT authorization check");
+        verify_profile(bundle, 3, bundle + "/Frameworks/Interpreter", bundle + "/runtime/interpreter/bcl");
         debugged = 1;
+        require(tml_ios_initialized_interp_mode() == 3,
+            "Existing interpreter runtime was lost after debugger authorization changed");
+        require(!check_mode(0), "Warm interpreter-to-JIT switch was accepted");
         {
             std::ifstream jit(fs::path(root) / "Diagnostics/coreclr-jit-startup.log");
             std::ifstream interpreter(fs::path(root) / "Diagnostics/coreclr-interpreter-startup.log");

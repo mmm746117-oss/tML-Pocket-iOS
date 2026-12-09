@@ -26,7 +26,8 @@ enum SystemQualification {
         let url = diagnostics.appendingPathComponent("system-\(runID).json")
         let checkpoint = diagnostics.appendingPathComponent("qualification-runtime.log")
         let installedTml = state.installedTmlVersion()
-        let effectiveMode: Int32 = mode == 0 && tml_ios_is_jit_enabled() == 0 ? 3 : mode
+        // The native host now honors the requested profile or fails before loading it.
+        let effectiveMode = mode
         let runtimeSourcePath = effectiveMode == 0 ? "runtime/runtime-source.txt" : "runtime/interpreter/runtime-source.txt"
         let report: [String: Any] = [
             "schema": 2, "started": ISO8601DateFormatter().string(from: started), "hardware": model,

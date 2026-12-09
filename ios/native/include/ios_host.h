@@ -38,6 +38,8 @@ int tml_prepare_ios_music(const char *workspace, const char *output,
 void tml_ios_set_display_size(int32_t width, int32_t height);
 int tml_ios_is_jit_enabled(void);
 int tml_ios_is_coreclr_initialized(void);
+// Returns -1 before initialization, otherwise the actual immutable runtime mode.
+int tml_ios_initialized_interp_mode(void);
 int tml_ios_previous_jit_startup_incomplete(const char* docs_dir);
 uint64_t tml_ios_available_memory_bytes(void);
 uint64_t tml_ios_physical_memory_bytes(void);

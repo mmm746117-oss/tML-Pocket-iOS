@@ -352,21 +352,6 @@ void collect_dlls(const fs::path& dir, std::unordered_set<std::string>& seen, st
     }
 }
 
-int resolve_effective_interp_mode(const std::string& app_bundle_dir, int requested_mode) {
-    (void)app_bundle_dir;
-    if (requested_mode != 0) {
-        return requested_mode;
-    }
-    int jit_flag = tml_ios_is_jit_enabled();
-    if (jit_flag == 0) {
-        tml_pocket_managed_log(
-            4,
-            "[iOS CoreCLR] Auto-enabling No-JIT interpreter mode (DOTNET_InterpMode=3; jit=0).");
-        return 3;
-    }
-    return 0;
-}
-
 struct RuntimeLayout {
     bool interpreter;
     std::string flavor;
@@ -447,6 +432,13 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
     }
     if (g_initialization_attempted) {
         set_error("CoreCLR initialization already failed in this process. Restart the guest.");
+        return false;
+    }
+
+    // A requested JIT profile must never silently run the interpreter.
+    // The launcher resolves Automatic mode before entering the native host.
+    if (interp_mode == 0 && tml_ios_is_jit_enabled() == 0) {
+        set_error("Force JIT requires a debug-authorized process. Enable JIT through your supported host and restart the guest.");
         return false;
     }
 
@@ -718,6 +710,10 @@ bool check_mode(int mode) {
         set_error("CoreCLR already uses a different runtime mode. Restart the guest to change it.");
         return false;
     }
+    if (mode == 0 && tml_ios_is_jit_enabled() == 0) {
+        set_error("Force JIT requires a debug-authorized process. Enable JIT through your supported host and restart the guest.");
+        return false;
+    }
     return true;
 }
 
@@ -793,7 +789,7 @@ __attribute__((visibility("default"))) int tml_ios_run_selftest(
         // SDL_SetMainReady records the calling thread as SDL's main thread.
         SDL_SetMainReady();
     }
-    int effective_interp = resolve_effective_interp_mode(app_bundle_dir, interp_mode);
+    const int effective_interp = interp_mode;
     if (!check_mode(effective_interp)) return -4;
     if (effective_interp != 0) {
         setenv("DOTNET_InterpMode", std::to_string(effective_interp).c_str(), 1);
@@ -817,7 +813,7 @@ __attribute__((visibility("default"))) int tml_ios_prepare_runtime(
     set_error("");
     if (!app_bundle_dir || !docs_dir || !cache_dir) return -1;
     begin_checkpoints(docs_dir, qualification ? "qualification-runtime.log" : "launch-runtime.log", true);
-    int effective_interp = resolve_effective_interp_mode(app_bundle_dir, interp_mode);
+    const int effective_interp = interp_mode;
     char mode[160];
     std::snprintf(mode, sizeof(mode), "runtime-prepare requested=%d effective=%d debugged=%d main-thread=%d existing=%d",
         interp_mode, effective_interp, tml_ios_is_jit_enabled(), pthread_main_np(), g_initialized_mode.load());
@@ -854,7 +850,7 @@ __attribute__((visibility("default"))) int tml_ios_prepare_game(
 
     begin_checkpoints(docs_dir, "launch-runtime.log", false);
     checkpoint("game-preparation-worker-begin");
-    int effective_interp = resolve_effective_interp_mode(app_bundle_dir, interp_mode);
+    const int effective_interp = interp_mode;
     if (!check_mode(effective_interp)) return -4;
     configure_game_env(app_bundle_dir, docs_dir, cache_dir, tml_assembly_path, terraria_content_dir, effective_interp);
     std::vector<const char*> args = { "--ios-prepare-game", tml_assembly_path, terraria_content_dir };
@@ -884,7 +880,7 @@ __attribute__((visibility("default"))) int tml_ios_launch_game(
 
     begin_checkpoints(docs_dir, "launch-runtime.log", false);
     checkpoint("launch-begin");
-    int effective_interp = resolve_effective_interp_mode(app_bundle_dir, interp_mode);
+    const int effective_interp = interp_mode;
     if (!check_mode(effective_interp)) return -4;
     configure_game_env(app_bundle_dir, docs_dir, cache_dir, tml_assembly_path, terraria_content_dir, effective_interp);
     SDL_SetMainReady();
@@ -910,6 +906,10 @@ __attribute__((visibility("default"))) int tml_ios_previous_jit_startup_incomple
     // must never be switched based on its own or another profile's log.
     if (g_initialized_mode.load() >= 0) return 0;
     return previous_jit_startup_incomplete(docs_dir) ? 1 : 0;
+}
+
+__attribute__((visibility("default"))) int tml_ios_initialized_interp_mode(void) {
+    return g_initialized_mode.load();
 }
 
 __attribute__((visibility("default"))) int tml_ios_is_coreclr_initialized(void) {
