@@ -601,6 +601,10 @@ __attribute__((visibility("default"))) int tml_ios_launch_game(
 
     std::string save_dir = std::string(docs_dir) + "/userdata";
     std::vector<const char*> args = {
+        // CoreCLR may have cached the managed environment in an earlier self-test.
+        "--ios-game",
+        tml_assembly_path,
+        terraria_content_dir,
         "-savedirectory",
         save_dir.c_str()
     };

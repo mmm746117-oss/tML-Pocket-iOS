@@ -108,20 +108,44 @@ int RunHost()
         return 1;
     }
 
-    var assemblyPath = Environment.GetEnvironmentVariable("TML_TMODLOADER_ASSEMBLY")
-        ?? throw new InvalidOperationException("No imported tModLoader package was selected.");
-    var contentRoot = Environment.GetEnvironmentVariable("TML_ANDROID_CONTENT")
-        ?? throw new InvalidOperationException("No imported Terraria Content directory was selected.");
-
     IAndroidBridge bridge = (isAndroid || isIos)
         ? new JniAndroidBridge(gameRoot, cacheRoot)
         : new NullAndroidBridge(gameRoot, cacheRoot);
 
     try
     {
-        if (!File.Exists(assemblyPath) || !Directory.Exists(Path.Combine(contentRoot, "Images")))
+        string? assemblyPath;
+        string? contentRoot;
+        var gameArgs = args;
+        if (isIos)
+        {
+            if (args.Length < 3 || args[0] != "--ios-game")
+            {
+                throw new InvalidOperationException("The iOS launcher did not pass the selected game paths.");
+            }
+            assemblyPath = args[1];
+            contentRoot = args[2];
+            gameArgs = args[3..];
+        }
+        else
+        {
+            assemblyPath = Environment.GetEnvironmentVariable("TML_TMODLOADER_ASSEMBLY");
+            contentRoot = Environment.GetEnvironmentVariable("TML_ANDROID_CONTENT");
+        }
+
+        if (string.IsNullOrWhiteSpace(assemblyPath) || string.IsNullOrWhiteSpace(contentRoot) ||
+            !File.Exists(assemblyPath) || !Directory.Exists(Path.Combine(contentRoot, "Images")))
         {
             throw new InvalidOperationException("The imported tModLoader or Terraria package is incomplete.");
+        }
+
+        if (isIos)
+        {
+            // The compatibility adapters read these values from the managed environment.
+            Environment.SetEnvironmentVariable("TML_TMODLOADER_ASSEMBLY", assemblyPath);
+            Environment.SetEnvironmentVariable("TML_ANDROID_CONTENT", contentRoot);
+            Environment.SetEnvironmentVariable("TML_ANDROID_TERRARIA_ROOT", Directory.GetParent(contentRoot)?.FullName);
+            IosCheckpoint("game-paths-validated");
         }
 
         bool noJit = IsNoJitMode();
@@ -137,7 +161,7 @@ int RunHost()
             noJit ? "正在准备无 JIT 补丁缓存并加载 tModLoader…" : "正在加载 tModLoader (RyuJIT)，等待游戏画面…",
             -1);
         if (isIos) IosCheckpoint("game-bootstrap");
-        return new MobileLauncher.Bootstrap.GameBootstrap(bridge).LaunchManagedGame(assemblyPath, args);
+        return new MobileLauncher.Bootstrap.GameBootstrap(bridge).LaunchManagedGame(assemblyPath, gameArgs);
     }
     catch (Exception exception)
     {
