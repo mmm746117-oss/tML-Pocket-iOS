@@ -38,6 +38,10 @@ final class IosLauncherState {
     let modPacksDir: URL
     let settingsFile: URL
 
+    private var resourceStore: TerrariaResourceStore {
+        TerrariaResourceStore(documentsDirectory: docsDir)
+    }
+
     private let stateQueue = DispatchQueue(label: "app.com.tmlpocket.ios.launcher.state")
     private var modCache: [URL: (size: Int, modified: Date, metadata: TmodHeader?)] = [:]
     private var logLines: [String] = []
@@ -189,7 +193,7 @@ final class IosLauncherState {
         let physGB = Double(tml_ios_physical_memory_bytes()) / (1024.0 * 1024.0 * 1024.0)
         let usedMB = Double(tml_pocket_bridge_recent_process_pss_kib()) / 1024.0
         var out = String(
-            format: "Device: %@ (iOS %@)\nBuild: #%@\nProcess debug flag (CS_DEBUGGED): %@\nRAM: %.2f GB avail / %.2f GB phys (App: %.0f MB)\n\n--- LAUNCHER LOG ---\n",
+            format: "Device: %@ (iOS %@)\nBuild: #%@\nProcess debug flag (CS_DEBUGGED): %@\nRAM: %.2f GB avail / %.2f GB phys (App: %.0f MB)\n",
             UIDevice.current.model,
             UIDevice.current.systemVersion,
             build,
@@ -198,6 +202,16 @@ final class IosLauncherState {
             physGB,
             usedMB
         )
+        let content = findTerrariaContent()
+        out += "\n--- TERRARIA RESOURCES ---\n"
+        out += "Desktop import: \(terrariaDir.path)\n"
+        out += "Desktop source: \(readPreferences()["terrariaSource"] as? String ?? "unknown")\n"
+        out += "Selected Content: \(content?.path ?? "not detected")\n"
+        out += "Windows executable: \(findTerrariaExecutable(content: content)?.path ?? "not found beside Content")\n"
+        out += "Mobile IPA preparation: \(preparedMobileDir.path)\n"
+        out += "Mobile IPA resources present: \(resourceStore.hasResources(.mobileIPA)); not selected for desktop launch\n"
+        out += "Executable presence does not certify version or ownership; tModLoader verifies file contents at launch.\n"
+        out += "\n--- LAUNCHER LOG ---\n"
         out += currentLogLines().joined(separator: "\n")
         let runtimeLog = userdataDir.appendingPathComponent("dotnet-runtime.log")
         if let fileText = try? String(contentsOf: runtimeLog, encoding: .utf8), !fileText.isEmpty {
@@ -336,7 +350,7 @@ final class IosLauncherState {
     }
 
     private func hasImagesContent(at candidate: URL) -> Bool {
-        return ContentInventory.anchors.allSatisfy { ContentInventory.hasHeader($0, under: candidate) }
+        return ContentInventory.hasHeaders(ContentInventory.anchors, under: candidate)
     }
 
     func findTerrariaContent() -> URL? {
@@ -372,6 +386,43 @@ final class IosLauncherState {
             }
         }
         return nil
+    }
+
+    /// Match the verifier's preference for its versioned copy, then the original
+    /// Windows executable beside the selected Content directory. Never load it.
+    private func findTerrariaExecutable(content: URL?) -> URL? {
+        let directory = content?.deletingLastPathComponent() ?? terrariaDir
+        let names = ["Terraria_v\(TmlReleaseProfile.baselineTerraria).exe", "Terraria.exe"]
+        return names.lazy.map { directory.appendingPathComponent($0) }.first { file in
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+            return values.isRegularFile == true && values.isSymbolicLink != true
+        }
+    }
+
+    func logTerrariaSelection(content: URL) {
+        let source = readPreferences()["terrariaSource"] as? String ?? "unknown"
+        appendLog("[Resources] Desktop source=\(source); Content=\(content.path)")
+        if let executable = findTerrariaExecutable(content: content) {
+            appendLog("[Resources] Windows executable found: \(executable.path). File verification occurs during tModLoader startup; the executable is never run.")
+        } else {
+            appendLog("[Resources] Windows executable missing beside selected Content: \(content.deletingLastPathComponent().path)")
+        }
+        appendLog("[Resources] Mobile IPA preparation is separate and is not selected for this launch.")
+    }
+
+    private func resourceSnapshot(content: URL?) -> [String: Any] {
+        let executable = findTerrariaExecutable(content: content)
+        return [
+            "desktopPresent": resourceStore.hasResources(.desktop),
+            "desktopPath": terrariaDir.path,
+            "desktopContentDetected": content != nil,
+            "desktopContentPath": jsonNullable(content?.path),
+            "desktopExecutablePresent": executable != nil,
+            "desktopExecutablePath": jsonNullable(executable?.path),
+            "desktopSource": jsonNullable(readPreferences()["terrariaSource"] as? String),
+            "mobilePresent": resourceStore.hasResources(.mobileIPA),
+            "mobilePath": preparedMobileDir.path
+        ]
     }
 
     // MARK: - Mods & ModPacks
@@ -626,7 +677,8 @@ final class IosLauncherState {
     func buildSnapshot() -> [String: Any] {
         let tmlVer = installedTmlVersion()
         let versionIssue = tmlVer.flatMap(TmlReleaseProfile.incompatibility(for:))
-        let hasContent = findTerrariaContent() != nil
+        let content = findTerrariaContent()
+        let hasContent = content != nil
         let ready = (tmlVer != nil) && hasContent && versionIssue == nil
         let savedSource = (readPreferences()["terrariaSource"] as? String) ?? "gog"
 
@@ -689,6 +741,7 @@ final class IosLauncherState {
             "mobileContentPrepared": (mobileContent["missingCount"] as? Int) == 0 &&
                 FileManager.default.fileExists(atPath: preparedMobileDir.appendingPathComponent("game-files/Content").path),
             "mobileContentChecked": mobileContent["referenceCount"] is Int,
+            "iosResources": resourceSnapshot(content: content),
             "launchMessage": statusMessage,
             "message": statusMessage,
             "progress": progressPercent,
@@ -967,21 +1020,47 @@ final class IosLauncherState {
     }
 
     private var preparedMobileDir: URL {
-        docsDir.appendingPathComponent("Imports/TerrariaMobile", isDirectory: true)
+        resourceStore.directory(for: .mobileIPA)
     }
 
-    // Only remove the dedicated mobile import, never desktop resources or userdata.
-    func removeMobileTerrariaResources() throws {
+    /// Reserve the shared operation state before dispatching filesystem work so
+    /// imports, qualification and launch cannot race a resource removal.
+    func removeTerrariaResources(_ target: TerrariaResourceStore.Target,
+                                completion: @escaping (Result<TerrariaResourceStore.RemovalResult, Error>) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
         guard !busy else {
-            throw ZipExtractor.ZipError.ioError("Wait for the current operation to finish.")
+            completion(.failure(ZipExtractor.ZipError.ioError("Wait for the current operation to finish.")))
+            return
         }
-        let fm = FileManager.default
-        let target = preparedMobileDir
-        if fm.fileExists(atPath: target.path) {
-            try fm.removeItem(at: target)
-        }
-        appendLog("[Import] Removed mobile Terraria resources; desktop installation and userdata retained.")
+        let label = target == .desktop ? "Desktop Terraria resources" : "Mobile IPA resources"
+        busy = true
+        cancelFlag = false
+        operation = "resources.remove"
+        statusMessage = "Removing \(label.lowercased())…"
+        progressPercent = -1
+        lastError = nil
+        launchStage = nil
         notifySnapshotChanged()
+        let store = resourceStore
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try store.remove(target, cancelled: { self.cancelFlag }) }
+            DispatchQueue.main.async {
+                self.finishOperation(error: nil)
+                switch result {
+                case .success(let removal):
+                    self.statusMessage = removal.removed ? "\(label) removed" : "No \(label.lowercased()) to remove"
+                    self.lastError = removal.cleanupWarning
+                    self.appendLog("[Resources] \(self.statusMessage). Location: \(store.directory(for: target).path). Saves, mods, settings and other installations retained.")
+                    if let warning = removal.cleanupWarning { self.appendLog("[Resources] \(warning)") }
+                case .failure(let error):
+                    self.statusMessage = "Resource removal failed"
+                    self.lastError = error.localizedDescription
+                    self.appendLog("[Resources] \(error.localizedDescription)")
+                }
+                self.notifySnapshotChanged()
+                completion(result)
+            }
+        }
     }
 
     private func mobileSoundEffectCount() -> Int {
@@ -1235,10 +1314,10 @@ final class IosLauncherState {
         if cancelFlag { throw ZipExtractor.ZipError.cancelled }
         if case .terrariaContent = mode {
             let content = staging.appendingPathComponent("Content", isDirectory: true)
-            progress("Checking resource inventory...", -1)
-            try ContentInventory.validate(at: content, paths: ContentInventory.bundledPaths(), cancelled: { self.cancelFlag })
+            appendLog("[Import] Desktop import destination: \(dest.path)")
             let executable = staging.appendingPathComponent("Terraria.exe")
             if fm.fileExists(atPath: executable.path) {
+                appendLog("[Import] Desktop Terraria.exe found in the staged import.")
                 let handle = try FileHandle(forReadingFrom: executable)
                 defer { try? handle.close() }
                 guard let header = try handle.read(upToCount: 64), header.count == 64,
@@ -1258,6 +1337,8 @@ final class IosLauncherState {
             } else {
                 appendLog("[Import] Desktop Terraria.exe missing; installation verification may fail.")
             }
+            progress("Checking resource inventory...", -1)
+            try ContentInventory.validate(at: content, paths: ContentInventory.bundledPaths(), cancelled: { self.cancelFlag })
             appendLog("[Import] Desktop Content inventory passed; destination: \(dest.path)")
         } else if case .tmodloader = mode {
             for name in ["tModLoader.dll", "tModLoader.deps.json", "tModLoader.runtimeconfig.json"] {
@@ -1281,6 +1362,9 @@ final class IosLauncherState {
             }
         } else {
             try fm.moveItem(at: staging, to: dest)
+        }
+        if case .terrariaContent = mode {
+            appendLog("[Import] Desktop installation published at \(dest.path)")
         }
     }
 

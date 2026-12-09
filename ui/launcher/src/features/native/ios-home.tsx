@@ -6,6 +6,7 @@ import './ios-home.css';
 
 export function IosTerrariaImportButton({ className, pickNew = false }: { className?: string; pickNew?: boolean }) {
   const { nativeState, notify } = useLauncher();
+  const launch = useLaunchTransition();
   const resume = !pickNew && !!nativeState?.mobileSoundEffects &&
     (!nativeState.mobileArtworkPrepared || !nativeState.mobileMusicChecked || !nativeState.mobileContentChecked);
 
@@ -24,7 +25,7 @@ export function IosTerrariaImportButton({ className, pickNew = false }: { classN
     <Button
       className={className}
       variant={className ? undefined : 'primary'}
-      disabled={!nativeState || nativeState.busy}
+      disabled={!nativeState || nativeState.busy || nativeState.launchBlocked || launch.active}
       symbol="folder"
       onClick={() => void start()}
     >

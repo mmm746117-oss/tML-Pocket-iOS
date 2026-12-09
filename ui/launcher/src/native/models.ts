@@ -87,6 +87,18 @@ export interface NativeInstalledTerraria {
   active: boolean;
   hasPeTextures: boolean;
 }
+export type IosTerrariaResourceKind = 'desktop' | 'mobile';
+export interface IosTerrariaResources {
+  desktopPresent: boolean;
+  desktopPath: string;
+  desktopContentDetected: boolean;
+  desktopContentPath: string | null;
+  desktopExecutablePresent: boolean;
+  desktopExecutablePath: string | null;
+  desktopSource: string | null;
+  mobilePresent: boolean;
+  mobilePath: string;
+}
 export interface NativeInstance {
   id: string;
   name: string;
@@ -130,6 +142,7 @@ export interface NativeSnapshot {
   mobileMissingMusicTracks?: number;
   mobileContentPrepared?: boolean;
   mobileContentChecked?: boolean;
+  iosResources?: IosTerrariaResources;
   installedVersions?: NativeInstalledVersion[];
   instances?: NativeInstance[];
   activeInstance?: string;

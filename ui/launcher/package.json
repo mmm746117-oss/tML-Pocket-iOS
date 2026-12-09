@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 8769 --strictPort",
     "check": "tsc --noEmit",
+    "test:ios-resources": "node tests/ios-resources.mjs",
     "format:check": "prettier --check src *.json *.ts *.html README.md public/preview.html",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 8768 --strictPort",

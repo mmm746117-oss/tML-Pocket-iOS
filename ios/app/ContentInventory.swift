@@ -5,25 +5,154 @@ enum ContentInventory {
     static let anchors = ["Images/Item_1.xnb", "Images/Tiles_0.xnb", "Fonts/Mouse_Text.xnb",
                           "Sounds/Chat.xnb", "Sound Bank.xsb", "Wave Bank.xwb", "TerrariaMusic.xgs"]
 
+    private struct ResourceIssue: Error {
+        let description: String
+    }
+
+    private struct ResourceResolver {
+        let root: URL
+        private var directories: [String: [String: [String]]] = [:]
+
+        init(root: URL) {
+            self.root = root.resolvingSymlinksInPath().standardizedFileURL
+        }
+
+        private func components(of path: String) throws -> [String] {
+            let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard !parts.isEmpty, !path.contains("\\"), !path.contains("\0"),
+                  parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+                throw ResourceIssue(description: "invalid relative resource path")
+            }
+            return parts
+        }
+
+        func exactFile(for path: String) throws -> URL {
+            let parts = try components(of: path)
+            var file = root
+            for (index, component) in parts.enumerated() {
+                file.appendPathComponent(component)
+                if index < parts.count - 1 {
+                    let values = try file.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    guard values.isSymbolicLink != true, values.isDirectory == true else {
+                        throw ResourceIssue(description: "invalid resource directory")
+                    }
+                }
+            }
+            return file
+        }
+
+        mutating func file(for path: String) throws -> URL {
+            let parts = try components(of: path)
+            var directory = root
+            for (index, component) in parts.enumerated() {
+                let entries = try entries(in: directory)
+                guard let matches = entries[component.lowercased()] else {
+                    throw ResourceIssue(description: "missing")
+                }
+                guard matches.count == 1, let actual = matches.first else {
+                    throw ResourceIssue(description: "ambiguous filename casing: " + matches.sorted().joined(separator: ", "))
+                }
+                // tML repairs a few vanilla filenames on disk. Its Content manager
+                // still requires directory names such as Images and Fonts as written.
+                if index < parts.count - 1 && actual != component {
+                    throw ResourceIssue(description: "directory casing mismatch: expected \(component), found \(actual)")
+                }
+                directory.appendPathComponent(actual)
+            }
+            return directory
+        }
+
+        private mutating func entries(in directory: URL) throws -> [String: [String]] {
+            if let cached = directories[directory.path] { return cached }
+            let values: URLResourceValues
+            do {
+                values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            } catch {
+                throw ResourceIssue(description: "cannot read resource directory: \(error.localizedDescription)")
+            }
+            guard values.isSymbolicLink != true else {
+                throw ResourceIssue(description: "symbolic link directory rejected")
+            }
+            guard values.isDirectory == true else {
+                throw ResourceIssue(description: "resource parent is not a directory")
+            }
+            let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            let entries = Dictionary(grouping: names, by: { $0.lowercased() })
+            directories[directory.path] = entries
+            return entries
+        }
+    }
+
     static func hasHeader(_ path: String, under root: URL) -> Bool {
-        let base = root.resolvingSymlinksInPath().standardizedFileURL
-        let file = base.appendingPathComponent(path)
-        guard file.resolvingSymlinksInPath().standardizedFileURL.path == file.standardizedFileURL.path,
-              let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              values.isRegularFile == true, let length = values.fileSize, length > 10,
-              let handle = try? FileHandle(forReadingFrom: file) else { return false }
+        hasHeaders([path], under: root)
+    }
+
+    static func hasHeaders(_ paths: [String], under root: URL) -> Bool {
+        guard !paths.isEmpty else { return false }
+        var resolver = ResourceResolver(root: root)
+        // Snapshot discovery checks a handful of anchors. Avoid enumerating the
+        // entire Images directory when their exact paths already have good headers.
+        // Full preflight always uses the resolver to reject ambiguous spellings.
+        return paths.allSatisfy { path in
+            if let file = try? resolver.exactFile(for: path), (try? validateHeader(at: file)) != nil {
+                return true
+            }
+            return (try? validatedFile(path, using: &resolver)) != nil
+        }
+    }
+
+    private static func validatedFile(_ path: String, using resolver: inout ResourceResolver) throws -> URL {
+        let file = try resolver.file(for: path)
+        do {
+            try validateHeader(at: file)
+        } catch {
+            let actual = String(file.path.dropFirst(resolver.root.path.count + 1))
+            let reason = (error as? ResourceIssue)?.description ?? "cannot read resource: \(error.localizedDescription)"
+            throw ResourceIssue(description: reason + (actual == path ? "" : "; found as \(actual)"))
+        }
+        return file
+    }
+
+    private static func validateHeader(at file: URL) throws {
+        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isSymbolicLink != true else {
+            throw ResourceIssue(description: "symbolic link file rejected")
+        }
+        guard values.isRegularFile == true, let length = values.fileSize else {
+            throw ResourceIssue(description: "not a regular resource file")
+        }
+        func invalid(_ reason: String) -> ResourceIssue {
+            ResourceIssue(description: "\(reason); bytes=\(length)")
+        }
+        guard length > 10 else { throw invalid("truncated resource header") }
+        let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
-        guard let header = try? handle.read(upToCount: 14), header.count >= 10 else { return false }
+        guard let header = try handle.read(upToCount: 14), header.count >= 10 else {
+            throw invalid("truncated resource header")
+        }
         switch file.pathExtension.lowercased() {
         case "xnb":
-            let size = (0..<4).reduce(UInt64(0)) { $0 | (UInt64(header[6+$1]) << (8*$1)) }
-            return header.prefix(3) == Data("XNB".utf8) && [119, 109, 120].contains(header[3])
-                && [4, 5].contains(header[4]) && size == length
-                && (header[5] & 0xc0 == 0 || header.count == 14 && length > 14)
-        case "xwb": return length >= 52 && header.prefix(4) == Data("WBND".utf8)
-        case "xsb": return length >= 138 && header.prefix(4) == Data("SDBK".utf8)
-        case "xgs": return length >= 77 && header.prefix(4) == Data("XGSF".utf8)
-        default: return false
+            guard header.prefix(3) == Data("XNB".utf8) else { throw invalid("incorrect XNB signature") }
+            guard [119, 109, 120].contains(header[3]) else {
+                throw invalid("unsupported XNB platform byte \(header[3])")
+            }
+            guard [4, 5].contains(header[4]) else { throw invalid("unsupported XNB version \(header[4])") }
+            let size = (0..<4).reduce(UInt64(0)) { $0 | (UInt64(header[6 + $1]) << (8 * $1)) }
+            guard size == length else { throw invalid("XNB declared size \(size) does not match file size") }
+            guard header[5] & 0xc0 == 0 || header.count == 14 && length > 14 else {
+                throw invalid("truncated compressed XNB header")
+            }
+        case "xwb":
+            guard length >= 52 else { throw invalid("truncated wave bank header") }
+            guard header.prefix(4) == Data("WBND".utf8) else { throw invalid("incorrect wave bank signature") }
+        case "xsb":
+            guard length >= 138 else { throw invalid("truncated sound bank header") }
+            guard header.prefix(4) == Data("SDBK".utf8) else { throw invalid("incorrect sound bank signature") }
+        case "xgs":
+            guard length >= 77 else { throw invalid("truncated audio settings header") }
+            guard header.prefix(4) == Data("XGSF".utf8) else { throw invalid("incorrect audio settings signature") }
+        default:
+            throw invalid("unsupported resource extension")
         }
     }
 
@@ -31,15 +160,16 @@ enum ContentInventory {
         guard !paths.isEmpty else { throw ZipExtractor.ZipError.invalidArchive("Content inventory unavailable") }
         var firstFailures = [String]()
         var failures = 0
+        var resolver = ResourceResolver(root: root)
         for path in paths {
             if cancelled() { throw ZipExtractor.ZipError.cancelled }
-            if !hasHeader(path, under: root) {
+            do {
+                _ = try validatedFile(path, using: &resolver)
+            } catch {
                 failures += 1
                 if firstFailures.count < 12 {
-                    let file = root.appendingPathComponent(path)
-                    let exists = FileManager.default.fileExists(atPath: file.path)
-                    let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
-                    firstFailures.append("\(path) [\(exists ? "invalid header or file size" : "missing"); bytes=\(size.map(String.init) ?? "unknown")]")
+                    let reason = (error as? ResourceIssue)?.description ?? "cannot read resource: \(error.localizedDescription)"
+                    firstFailures.append("\(path) [\(reason)]")
                 }
             }
         }
@@ -62,22 +192,22 @@ extension ContentInventory {
         guard !paths.isEmpty else { throw ZipExtractor.ZipError.invalidArchive("Content inventory unavailable") }
         var inputs: [(source: URL, path: String)] = []
         var missing: [String] = []
+        var artworkResolver = ResourceResolver(root: artwork)
+        var musicResolver = ResourceResolver(root: music)
+        var soundsResolver = ResourceResolver(root: sounds)
         for path in paths {
             if cancelled() { throw ZipExtractor.ZipError.cancelled }
-            let root: URL
-            let relative: String
+            let source: URL?
             if path.hasPrefix("Sounds/") {
-                root = sounds
-                relative = String(path.dropFirst("Sounds/".count)).lowercased()
+                let relative = String(path.dropFirst("Sounds/".count)).lowercased()
+                source = try? validatedFile(relative, using: &soundsResolver)
             } else if path.hasPrefix("Images/") || path.hasPrefix("Fonts/") {
-                root = artwork
-                relative = path
+                source = try? validatedFile(path, using: &artworkResolver)
             } else {
-                root = music
-                relative = path
+                source = try? validatedFile(path, using: &musicResolver)
             }
-            if hasHeader(relative, under: root) {
-                inputs.append((root.appendingPathComponent(relative), path))
+            if let source = source {
+                inputs.append((source, path))
             } else {
                 missing.append(path)
             }

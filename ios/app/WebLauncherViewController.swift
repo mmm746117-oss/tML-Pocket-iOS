@@ -540,6 +540,32 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         case "terraria.mobile.artwork":
             runImport(kind: "terraria-mobile-resume", urls: [], requestId: id)
 
+        case "terraria.resources.remove":
+            if pendingPickRequestId != nil && presentedViewController == nil {
+                cancelPendingPick()
+            }
+            guard !launching, !state.busy, pendingPickRequestId == nil,
+                  presentedViewController == nil else {
+                replyErr(id, message: "Close the current sheet and wait for the current operation to finish.")
+                return
+            }
+            guard params["confirmed"] as? Bool == true,
+                  let kind = params["kind"] as? String, ["desktop", "mobile"].contains(kind) else {
+                replyErr(id, message: "Choose desktop or mobile IPA resources and confirm removal in Games.")
+                return
+            }
+            let target: TerrariaResourceStore.Target = kind == "desktop" ? .desktop : .mobileIPA
+            state.removeTerrariaResources(target) { [weak self] result in
+                guard let self = self else { return }
+                self.pushSnapshot()
+                switch result {
+                case .success(let removal):
+                    self.replyOk(id, data: ["removed": removal.removed])
+                case .failure(let error):
+                    self.replyErr(id, message: error.localizedDescription)
+                }
+            }
+
         case "import.pick":
             // A picker that has disappeared without a delegate callback must not lock future imports.
             if pendingPickRequestId != nil && presentedViewController == nil {
@@ -653,8 +679,15 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         let detail = resumeMobile ? "Reading stored mobile resources…" : "Reading \(urls.first?.lastPathComponent ?? kind)…"
         updateStartupOverlay(title: title, detail: detail, progress: 0, allowsCancellation: preparingMobile)
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, state] in
+            guard let self = self else {
+                if cleanupTempCopies { state.cleanupTempFiles(urls) }
+                DispatchQueue.main.async {
+                    state.busy = false
+                    state.notifySnapshotChanged()
+                }
+                return
+            }
             defer {
                 if cleanupTempCopies {
                     self.state.cleanupTempFiles(urls)
@@ -749,13 +782,17 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
 
         launching = true
         state.busy = true
+        state.logTerrariaSelection(content: contentDir)
         updateStartupOverlay(title: "Checking resources", detail: ContentInventory.profile, progress: -1)
         ContentInventory.beforeLaunch(contentDir, checkMods: state.checkEnabledModDependencies) { [weak self, state] error in
             guard let self = self else { state.busy = false; return }
             if let error = error {
                 self.launching = false
                 self.state.busy = false
+                self.state.lastError = error.localizedDescription
+                self.state.appendLog("[Resources] Preflight failed: \(error.localizedDescription)")
                 self.hideStartupOverlay()
+                self.pushSnapshot()
                 self.replyErr(id, message: error.localizedDescription)
                 return
             }

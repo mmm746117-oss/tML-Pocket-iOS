@@ -1,4 +1,4 @@
-import type { NativeSnapshot } from './models';
+import type { IosTerrariaResourceKind, NativeSnapshot } from './models';
 
 interface NativePort {
   platform?: string;
@@ -84,6 +84,7 @@ export function nativeRequest<T = unknown>(method: string, params: object = {}):
               'versions.uninstall',
               'instances.delete',
               'terraria.uninstall',
+              'terraria.resources.remove',
               'files.export',
               'export',
               'store.gog.authorize',
@@ -103,6 +104,10 @@ export function nativeRequest<T = unknown>(method: string, params: object = {}):
       reject(error);
     }
   });
+}
+
+export function removeIosTerrariaResources(kind: IosTerrariaResourceKind) {
+  return nativeRequest<{ removed: boolean }>('terraria.resources.remove', { kind, confirmed: true });
 }
 
 export function onNativeSnapshot(listener: (snapshot: NativeSnapshot) => void) {

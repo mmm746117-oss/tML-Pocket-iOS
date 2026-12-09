@@ -21,6 +21,8 @@ trap 'rm -rf "${TEST_DIR}"' EXIT
 xcrun --sdk macosx swiftc -o "${TEST_DIR}/content-tests" ios/app/ZipExtractor.swift ios/app/ContentInventory.swift ios/app/TmodHeader.swift ios/app/QualificationLog.swift ios/tests/ContentPreflightTests.swift
 python3 ios/tests/make-fixtures.py "${TEST_DIR}/fixtures"
 "${TEST_DIR}/content-tests" "${TEST_DIR}/fixtures"
+xcrun --sdk macosx swiftc -o "${TEST_DIR}/resource-store-tests" ios/app/TerrariaResourceStore.swift ios/tests/TerrariaResourceStoreTests.swift
+"${TEST_DIR}/resource-store-tests"
 python3 ios/tests/test_prepare_terraria_content.py
 
 echo "=== [1/6] Fetching .NET iOS ARM64 CoreCLR runtime ==="

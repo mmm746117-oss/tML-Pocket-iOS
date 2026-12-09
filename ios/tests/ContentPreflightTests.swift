@@ -53,6 +53,7 @@ struct ContentPreflightTests {
             try ContentInventory.validate(at: content, paths: ContentInventory.anchors)
             fatalError("Single image passed baseline inventory")
         } catch is ZipExtractor.ZipError { print("PASS: incomplete inventory rejected") }
+        try checkContentCasing(fixtures: fixtures, root: root)
         do {
             try ZipExtractor.extract(zipURL: fixtures.appendingPathComponent("stored.zip"), to: root.appendingPathComponent("cancel"), cancelled: { true })
             fatalError("Cancellation ignored")
@@ -135,5 +136,96 @@ struct ContentPreflightTests {
         let coverage = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         precondition(coverage?["missingPaths"] as? [String] == ["Sounds/Menu_Open.xnb"])
         print("PASS: mobile resource staging uses desktop filename casing and reports incomplete coverage")
+    }
+
+    private static func checkContentCasing(fixtures: URL, root: URL) throws {
+        let fm = FileManager.default
+        let archive = fixtures.appendingPathComponent("content-casing.zip")
+        let originalArchive = try Data(contentsOf: archive)
+        let destination = root.appendingPathComponent("content-casing")
+        try ZipExtractor.extract(zipURL: archive, to: destination, mode: .terrariaContent)
+        let content = destination.appendingPathComponent("Content")
+        // The public reference metadata keeps these four historical spellings.
+        // tML 2025.12's TMLContentManager.TryFixFileCasings renames them on launch.
+        let originalNames = ["TIles_650", "gore_240", "projectile_179", "projectile_618"]
+        let canonicalNames = ["Tiles_650", "Gore_240", "Projectile_179", "Projectile_618"]
+        let required = originalNames.map { "Images/" + $0 + ".xnb" }
+        try ContentInventory.validate(at: content, paths: required)
+        for (original, canonical) in zip(originalNames, canonicalNames) {
+            let source = content.appendingPathComponent("Images/\(original).xnb")
+            let temporary = content.appendingPathComponent("Images/rename-\(UUID().uuidString)")
+            try fm.moveItem(at: source, to: temporary)
+            try fm.moveItem(at: temporary, to: content.appendingPathComponent("Images/\(canonical).xnb"))
+        }
+        try ContentInventory.validate(at: content, paths: required)
+        precondition(ContentInventory.hasHeaders(required, under: content))
+        let untouchedArchive = try Data(contentsOf: archive)
+        let executable = try Data(contentsOf: destination.appendingPathComponent("Terraria.exe"))
+        precondition(untouchedArchive == originalArchive)
+        precondition(executable == Data("synthetic executable bytes".utf8))
+        print("PASS: nested Windows ZIP remains valid after tML corrects all four filenames; original ZIP and executable bytes retained")
+
+        let prepared = root.appendingPathComponent("case-prepared-mobile")
+        try ContentInventory.stagePreparedMobile(artwork: content, music: content, sounds: content,
+            at: prepared, paths: required, cancelled: { false })
+        try ContentInventory.validate(at: prepared.appendingPathComponent("Content"), paths: required)
+        print("PASS: prepared content copies the resolved filename when inventory casing differs")
+
+        func expectFailure(_ path: String, _ reason: String, at directory: URL? = nil) throws {
+            let selected = directory ?? content
+            do {
+                try ContentInventory.validate(at: selected, paths: [path])
+                fatalError("Accepted invalid resource: \(path)")
+            } catch ZipExtractor.ZipError.invalidArchive(let message) {
+                precondition(message.contains(reason), message)
+                precondition(message.contains(selected.path), message)
+            }
+        }
+        let valid = Data([88, 78, 66, 119, 5, 0, 11, 0, 0, 0, 0])
+        let image = content.appendingPathComponent("Images/Gore_240.xnb")
+        for (offset, value, reason) in [(0, UInt8(0), "incorrect XNB signature"),
+                                        (3, UInt8(97), "unsupported XNB platform byte 97"),
+                                        (4, UInt8(6), "unsupported XNB version 6"),
+                                        (5, UInt8(128), "truncated compressed XNB header"),
+                                        (6, UInt8(12), "XNB declared size 12 does not match file size")] {
+            var corrupt = valid
+            corrupt[offset] = value
+            try corrupt.write(to: image)
+            try expectFailure("Images/gore_240.xnb", reason)
+            precondition(!ContentInventory.hasHeader("Images/gore_240.xnb", under: content))
+        }
+        try valid.write(to: image)
+        try expectFailure("Images/Absent.xnb", "[missing]")
+        try expectFailure("../outside.xnb", "invalid relative resource path")
+        try expectFailure("images/Gore_240.xnb", "directory casing mismatch")
+        print("PASS: case fallback retains signature, platform, version, compression, length and path checks with specific errors")
+
+        let outside = root.appendingPathComponent("outside-case.xnb")
+        try valid.write(to: outside)
+        try fm.removeItem(at: image)
+        try fm.createSymbolicLink(at: image, withDestinationURL: outside)
+        try expectFailure("Images/gore_240.xnb", "symbolic link file rejected")
+        let linkedDirectory = root.appendingPathComponent("linked-directory")
+        try fm.createDirectory(at: linkedDirectory, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: linkedDirectory.appendingPathComponent("Images"),
+                                 withDestinationURL: content.appendingPathComponent("Images"))
+        try expectFailure("Images/Tiles_650.xnb", "symbolic link directory rejected", at: linkedDirectory)
+        print("PASS: case fallback rejects file and parent directory symlinks")
+
+        let ambiguous = root.appendingPathComponent("ambiguous")
+        try fm.createDirectory(at: ambiguous, withIntermediateDirectories: true)
+        try valid.write(to: ambiguous.appendingPathComponent("Item.xnb"))
+        try valid.write(to: ambiguous.appendingPathComponent("item.xnb"))
+        if try fm.contentsOfDirectory(atPath: ambiguous.path).count == 2 {
+            try expectFailure("Item.xnb", "ambiguous filename casing", at: ambiguous)
+            try expectFailure("ITEM.xnb", "ambiguous filename casing", at: ambiguous)
+            print("PASS: ambiguous case collisions rejected even when one spelling matches exactly")
+        } else {
+            print("SKIPPED: case collision fixture requires a case-sensitive filesystem")
+        }
+        do {
+            try ContentInventory.validate(at: content, paths: required, cancelled: { true })
+            fatalError("Inventory cancellation ignored")
+        } catch ZipExtractor.ZipError.cancelled { print("PASS: case-aware inventory remains cancellable") }
     }
 }

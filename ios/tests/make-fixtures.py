@@ -16,6 +16,11 @@ with zipfile.ZipFile(root / "filtered.zip", "w") as archive:
     archive.writestr("game/Terraria.exe", b"synthetic executable bytes")
     archive.writestr("other/Terraria.exe", b"wrong installation")
     archive.writestr("game/helper.exe", b"unrelated executable")
+with zipfile.ZipFile(root / "content-casing.zip", "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    prefix = "Desktop/Terraria 1.4.4.9/"
+    for name in ["TIles_650", "gore_240", "projectile_179", "projectile_618"]:
+        archive.writestr(prefix + "Content/Images/" + name + ".xnb", bytes.fromhex("584e427705000b00000000"))
+    archive.writestr(prefix + "Terraria.exe", b"synthetic executable bytes")
 sample = (root / "stored.zip").read_bytes()
 (root / "truncated.zip").write_bytes(sample[:-12])
 (root / "checksum.zip").write_bytes(sample.replace(b"tML Pocket", b"TML Pocket"))

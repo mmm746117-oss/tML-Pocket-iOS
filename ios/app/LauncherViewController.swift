@@ -466,6 +466,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         }
         busy = true
         sharedState.busy = true
+        sharedState.logTerrariaSelection(content: contentDir)
         refreshDiagnostics()
 
         updateStartupOverlay(title: "Checking resources", detail: ContentInventory.profile, progress: -1)
@@ -555,6 +556,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard !urls.isEmpty, let kind = activeImport else { return }
         activeImport = nil
+        guard !busy, !sharedState.busy else { return }
         if kind == .mods {
             importModFiles(urls)
             return
@@ -565,13 +567,21 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         let label = (kind == .tmodloader) ? "tModLoader" : "Terraria Content"
 
         busy = true
+        sharedState.busy = true
         refreshDiagnostics()
         let external = IosLauncherState.isExternalTerrariaImport(kind: importKind, urls: urls)
         appendLog("[Import] \(external ? "Receiving" : "Extracting") \(url.lastPathComponent)...")
         updateStartupOverlay(title: "Importing \(label)", detail: "Reading archive...", progress: 0)
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, state = sharedState] in
+            guard let self = self else {
+                if kind != .terrariaContent { state.cleanupTempFiles(urls) }
+                DispatchQueue.main.async {
+                    state.busy = false
+                    state.notifySnapshotChanged()
+                }
+                return
+            }
             defer { if kind != .terrariaContent { self.sharedState.cleanupTempFiles(urls) } }
             do {
                 try self.sharedState.importLocalFiles(kind: importKind, urls: urls) { msg, pct in
@@ -585,6 +595,8 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
                         ? "[Import] External source saved; game resources not installed."
                         : "[Import] \(label) extraction complete.")
                     self.busy = false
+                    self.sharedState.busy = false
+                    self.sharedState.notifySnapshotChanged()
                     self.refreshDiagnostics()
                 }
             } catch {
@@ -592,6 +604,8 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
                     self.hideStartupOverlay()
                     self.appendLog("[ERR] Import failed: \(error.localizedDescription)")
                     self.busy = false
+                    self.sharedState.busy = false
+                    self.sharedState.notifySnapshotChanged()
                     self.refreshDiagnostics()
                 }
             }
