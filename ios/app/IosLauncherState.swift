@@ -1241,7 +1241,10 @@ final class IosLauncherState {
                     throw ZipExtractor.ZipError.invalidArchive("Invalid Terraria.exe PE signature")
                 }
                 appendLog("[Import] Terraria.exe PE format validated without execution; game version and authenticity not certified.")
+            } else {
+                appendLog("[Import] Desktop Terraria.exe missing; installation verification may fail.")
             }
+            appendLog("[Import] Desktop Content inventory passed; destination: \(dest.path)")
         } else if case .tmodloader = mode {
             for name in ["tModLoader.dll", "tModLoader.deps.json", "tModLoader.runtimeconfig.json"] {
                 let url = staging.appendingPathComponent(name)
