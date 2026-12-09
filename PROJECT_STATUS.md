@@ -12,7 +12,7 @@ The target is sustained local Calamity gameplay on an iPad Air 5. No physical wo
 
 1. Build 18 completed **Run All Tests** in No-JIT mode on the iPad Air 5. The JIT execution probe and native detour probe still need a separate fresh process with working JIT.
 2. Establish a supported installation-verification path for the owned edition. The upstream desktop verifier has no qualified iOS path. Earlier code that forced a GOG result on iOS was removed.
-3. Supply the format inventory from an authorized export before selecting a raw iOS conversion profile. Compare converted resources with owned desktop reference files, then exercise decoding, rendering and audio. The shipping converter entry point runs synthetic fixtures only.
+3. Complete the Build 993 profile beyond the sound-effect importer. Compare converted resources with an owned matching desktop inventory, then exercise rendering, fonts, shaders and music.
 4. Verify vanilla world interaction and persistence before qualifying gameplay mods, Calamity or performance. [Test matrix](TEST_MATRIX.md) · [Known issues](KNOWN_ISSUES.md)
 
 ## Build history
@@ -39,7 +39,7 @@ CoreCLR startup and managed diagnosis now run off the UI thread. SDL, Metal and 
 
 ## External file intake
 
-The iOS Games cards accept user-selected external files (including IPA, EXE and companion BIN files) through a separate multi-select Files picker. Files are copied as data into a unique Documents/Imports directory; they are not installed or executed, and the existing desktop Content import, preflight and store ownership rules are unchanged. Mobile IPA conversion and native Windows installer extraction remain open.
+The original iOS Games cards stored external files, including IPA, EXE and companion BIN files, in unique Documents/Imports directories. The dedicated Build 993 IPA audio importer described below now extracts the required resources directly. Native Windows installer extraction remains open.
 
 ## iOS import interaction regression follow-up
 
@@ -114,3 +114,5 @@ The next device check is to install the catalog baseline with an owned complete 
 The iOS Files picker can now route a Build 993 IPA or equivalent Payload ZIP into the native sound-effect converter. The worker keeps only the Unity archive, the audio stream and the version plist in application storage. It publishes completed partial output atomically in `Documents/Imports/TerrariaMobile` and keeps any previous result if preparation fails. The full installation inventory gate remains separate.
 
 The actual owned IPA's Unity archive and audio stream matched the previously qualified fixtures byte for byte. On Linux the new native entry point converted 775 source sound effects and generated 98,629,626 bytes of PCM. Every XNB's reader tag, PCM format, alignment, and lengths passed. Native conversion took 2.39 seconds after archive extraction, and peak host process RSS was 70,480 KiB. In a separate invocation, cancelling while unpacking produced no completion report. These measurements are host evidence. An iPad still needs to verify the picker, extraction and conversion. Texture mapping, fonts, shaders, XACT music and upstream installation verification remain open.
+
+[Build 22](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/48204489345) passed portable qualification, iPhoneOS SDK type-checking, the host IPA filtering and build-profile regressions, official verifier preservation and final ARM64 IPA checks. The [standalone Apple converter run](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/48204480577) also passed macOS synthetic tests and verified the ARM64 iOS conversion entry point. Source head `bd06d61f65213b40e0931c7e3fb474586576b8d7`, PR merge SHA `eab52d92049f57417253bfabb510379139d8faab`. [Download Build 22](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/48204489345/artifacts/16238701954).
