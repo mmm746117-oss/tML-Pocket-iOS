@@ -35,12 +35,13 @@ int tml_pocket_bridge_recent_process_pss_kib(void);
 
 // CoreCLR launch entry points.
 // interp_mode: 0 = full RyuJIT (requires JIT), 3 = pure CoreCLR interpreter fallback.
+// phase: 0 = managed core, 1 = graphics/audio, 2 = hooks.
 int tml_ios_run_selftest(
     const char* app_bundle_dir,
     const char* docs_dir,
     const char* cache_dir,
     int interp_mode,
-    int graphics);
+    int phase);
 
 void tml_ios_runtime_checkpoint(const char* stage);
 

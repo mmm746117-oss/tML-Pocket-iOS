@@ -482,7 +482,7 @@ __attribute__((visibility("default"))) int tml_ios_run_selftest(
     const char* docs_dir,
     const char* cache_dir,
     int interp_mode,
-    int graphics) {
+    int phase) {
     std::unique_lock lock(g_runtime_run, std::try_to_lock);
     if (!lock.owns_lock()) return -3;
     set_error("");
@@ -492,8 +492,25 @@ __attribute__((visibility("default"))) int tml_ios_run_selftest(
     }
 
     begin_checkpoints(docs_dir, "qualification-runtime.log", false);
-    checkpoint(graphics ? "qualification-graphics-begin" : "qualification-managed-begin");
-    if (graphics) {
+    const char* argument;
+    switch (phase) {
+        case 0:
+            checkpoint("qualification-managed-begin");
+            argument = "--ios-selftest";
+            break;
+        case 1:
+            checkpoint("qualification-graphics-begin");
+            argument = "--ios-selftest-graphics";
+            break;
+        case 2:
+            checkpoint("qualification-hooks-begin");
+            argument = "--ios-selftest-hooks";
+            break;
+        default:
+            set_error("Unknown qualification phase");
+            return -1;
+    }
+    if (phase == 1) {
         if (!pthread_main_np()) {
             set_error("SDL and Metal qualification requires the UIKit main thread.");
             return -1;
@@ -513,7 +530,7 @@ __attribute__((visibility("default"))) int tml_ios_run_selftest(
     configure_common_env(app_bundle_dir, docs_dir, cache_dir, effective_interp);
     chdir(docs_dir);
 
-    std::vector<const char*> args = {graphics ? "--ios-selftest-graphics" : "--ios-selftest"};
+    std::vector<const char*> args = {argument};
     return execute_host(app_bundle_dir, args, effective_interp);
 }
 

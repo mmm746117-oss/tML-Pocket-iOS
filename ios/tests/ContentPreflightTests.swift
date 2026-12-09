@@ -67,5 +67,20 @@ struct ContentPreflightTests {
         precondition(metadata.name == "Demo" && metadata.version == "1.0" && metadata.loaderVersion == "1.4" && metadata.dependencies == ["Music"])
         print("PASS: modern tmod header, content resource filter and ZIP round trip")
 
+        let checkpoints = """
+        99 123 probe|PASS|Previous run
+        100 123 qualification-runtime|.NET 11
+        100 123 probe|PASS|Native bridge display
+        101 123 probe|FAIL|Metal device creation
+        101 123 probe|SKIPPED|Native MonoMod hook
+        101 123 probe|OK|Unrecognized result
+        102 123 probe|PASS|Partial append
+        """
+        let qualification = QualificationLog.read(checkpoints, since: Date(timeIntervalSince1970: 100))
+        precondition(qualification.runtime == ".NET 11")
+        precondition(qualification.probes.compactMap { $0["status"] } == ["PASS", "FAIL", "SKIPPED"])
+        precondition(qualification.probes.first?["name"] == "Native bridge display")
+        print("PASS: completed native probe rows survive partial output and old sessions")
+
     }
 }

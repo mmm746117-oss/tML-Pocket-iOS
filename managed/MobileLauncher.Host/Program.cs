@@ -12,8 +12,10 @@ var isIos = OperatingSystem.IsIOS() ||
     !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TML_IOS"));
 var isAndroid = OperatingSystem.IsAndroid() ||
     !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ANDROID_ROOT"));
-var isGraphicsTest = isIos && args.Contains("--ios-selftest-graphics", StringComparer.Ordinal);
-var isSelfTest = isGraphicsTest || (isIos && args.Contains("--ios-selftest", StringComparer.Ordinal));
+var qualificationPhase = isIos
+    ? Array.Find(args, arg => arg is "--ios-selftest" or "--ios-selftest-graphics" or "--ios-selftest-hooks")
+    : null;
+var isSelfTest = qualificationPhase is not null;
 
 [DllImport("main", EntryPoint = "tml_ios_runtime_checkpoint")]
 static extern void IosCheckpoint([MarshalAs(UnmanagedType.LPUTF8Str)] string stage);
@@ -96,8 +98,8 @@ int RunHost()
 
             var selfTestResult = iosAssembly.GetType("MobileLauncher.Ios.IosSelfTest", throwOnError: true)!
                 .GetMethod("Run", BindingFlags.Public | BindingFlags.Static)!
-                .Invoke(null, new object[] { isGraphicsTest });
-            return selfTestResult is int code ? code : 0;
+                .Invoke(null, new object?[] { qualificationPhase });
+            return selfTestResult is int code ? code : 2;
         }
     }
     catch (Exception exception)

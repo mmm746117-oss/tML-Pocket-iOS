@@ -2,6 +2,18 @@ import UIKit
 import Darwin
 
 enum SystemQualification {
+    private enum RuntimePhase: Int32 {
+        case core, graphics, hooks
+
+        var title: String {
+            switch self {
+            case .core: return "CoreCLR and managed bridge probes"
+            case .graphics: return "SDL, Metal and FAudio probes"
+            case .hooks: return "Managed hook probes"
+            }
+        }
+    }
+
     static func run(state: IosLauncherState, mode: Int32, progress: @escaping (String) -> Void,
                     completion: @escaping (Result<(URL, String), Error>) -> Void) {
         let fm = FileManager.default
@@ -27,18 +39,22 @@ enum SystemQualification {
         ]
         DispatchQueue.global(qos: .userInitiated).async {
             var rows = [[String: Any]]()
-            var runtime = "unknown"
+            func checkpointLog() -> String {
+                (try? String(contentsOf: checkpoint, encoding: .utf8)) ?? ""
+            }
             func write(_ phase: String) throws {
+                let log = checkpointLog()
+                let (runtime, probes) = QualificationLog.read(log, since: started)
                 var data = report
                 data["phase"] = phase
                 data["seconds"] = -started.timeIntervalSinceNow
-                data["results"] = rows
-                data["runtime"] = runtime
+                data["results"] = rows + probes.map { $0 as [String: Any] }
+                data["runtime"] = runtime ?? "unknown"
                 data["jitDebugFlag"] = tml_ios_is_jit_enabled() != 0
                 data["availableProcessMemoryBytes"] = tml_ios_available_memory_bytes()
                 data["processFootprintKiB"] = tml_pocket_bridge_recent_process_pss_kib()
                 data["freeStorageBytes"] = (try? fm.attributesOfFileSystem(forPath: state.docsDir.path)[.systemFreeSize]) ?? NSNull()
-                data["runtimeCheckpoints"] = (try? String(contentsOf: checkpoint, encoding: .utf8)) ?? ""
+                data["runtimeCheckpoints"] = log
                 try JSONSerialization.data(withJSONObject: data, options: [.prettyPrinted, .sortedKeys]).write(to: url, options: .atomic)
             }
             func stage(_ value: String) throws {
@@ -52,29 +68,30 @@ enum SystemQualification {
                 rows.append(["name": name, "status": passed ? "PASS" : "FAIL",
                              "milliseconds": (ProcessInfo.processInfo.systemUptime - clock) * 1000])
             }
-            @discardableResult
-            func result(_ filename: String, name: String, rc: Int32, seconds: Double) -> Bool {
-                let path = state.cacheDir.appendingPathComponent(filename)
-                let bytes = try? Data(contentsOf: path)
-                let managed = bytes.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
-                let probes = managed?["results"] as? [[String: String]]
-                let passed = rc == 0 && probes?.isEmpty == false
-                rows.append(["name": name, "status": passed ? "PASS" : "FAIL",
-                             "exitCode": rc, "milliseconds": seconds * 1000])
-                if let probes = probes { rows.append(contentsOf: probes) }
-                runtime = managed?["runtime"] as? String ?? runtime
-                return passed
-            }
             func finish() throws -> (URL, String) {
                 rows.append(["name": "Raw iOS resource conversion", "status": "UNSUPPORTED"])
                 rows.append(["name": "World interaction, audio playback, save/reload and Calamity", "status": "REQUIRES DEVICE VERIFICATION"])
                 try write("Complete")
-                return (url, rows.map { "\($0["status"] ?? "?")  \($0["name"] ?? "?")" }.joined(separator: "\n"))
+                let (_, probes) = QualificationLog.read(checkpointLog(), since: started)
+                return (url, (rows + probes.map { $0 as [String: Any] }).map {
+                    "\($0["status"] ?? "?")  \($0["name"] ?? "?")"
+                }.joined(separator: "\n"))
             }
-            func runtimeProbe(graphics: Int32) -> (Int32, Double) {
+            func runProbe(_ phase: RuntimePhase) throws -> Bool {
+                try stage(phase.title)
+                let previousCount = QualificationLog.read(checkpointLog(), since: started).probes.count
                 let now = ProcessInfo.processInfo.systemUptime
-                let rc = tml_ios_run_selftest(bundle.bundlePath, state.docsDir.path, state.cacheDir.path, mode, graphics)
-                return (rc, ProcessInfo.processInfo.systemUptime - now)
+                let run = {
+                    tml_ios_run_selftest(bundle.bundlePath, state.docsDir.path, state.cacheDir.path, mode, phase.rawValue)
+                }
+                let rc = phase == .graphics ? DispatchQueue.main.sync(execute: run) : run()
+                let newProbes = QualificationLog.read(checkpointLog(), since: started).probes.dropFirst(previousCount)
+                let passed = rc == 0 && !newProbes.isEmpty && newProbes.allSatisfy { $0["status"] != "FAIL" }
+                rows.append(["name": phase.title, "status": passed ? "PASS" : "FAIL",
+                             "exitCode": rc, "milliseconds": (ProcessInfo.processInfo.systemUptime - now) * 1000])
+                // Negative codes are native host failures. A completed managed
+                // probe can fail while later independent probes still run.
+                return rc >= 0
             }
 
             let watchdogFile = diagnostics.appendingPathComponent("watchdog-\(runID).json")
@@ -91,7 +108,12 @@ enum SystemQualification {
                 let last = max(phaseDate ?? started, stageDate ?? started)
                 guard Date().timeIntervalSince(last) >= 30 else { return }
                 pending["waitingSeconds"] = Date().timeIntervalSince(last)
-                pending["runtimeCheckpoints"] = (try? String(contentsOf: checkpoint, encoding: .utf8)) ?? ""
+                let log = checkpointLog()
+                let (runtime, probes) = QualificationLog.read(log, since: started)
+                let previous = pending["results"] as? [[String: Any]] ?? []
+                pending["results"] = previous.filter { $0["source"] as? String != "runtime" } + probes.map { $0 as [String: Any] }
+                if let runtime = runtime { pending["runtime"] = runtime }
+                pending["runtimeCheckpoints"] = log
                 if let data = try? JSONSerialization.data(withJSONObject: pending, options: [.prettyPrinted, .sortedKeys]) {
                     try? data.write(to: watchdogFile, options: .atomic)
                 }
@@ -129,9 +151,6 @@ enum SystemQualification {
                     rows.append(["name": "Desktop resource inventory", "status": "BLOCKED", "reason": "No baseline resource set detected"])
                 }
 
-                let headlessFile = "qualification-headless.json"
-                let graphicsFile = "qualification-graphics.json"
-                for name in [headlessFile, graphicsFile] { try? fm.removeItem(at: state.cacheDir.appendingPathComponent(name)) }
                 try stage("CoreCLR native startup")
                 let bootStarted = ProcessInfo.processInfo.systemUptime
                 let bootRC = DispatchQueue.main.sync {
@@ -149,23 +168,17 @@ enum SystemQualification {
                     return
                 }
 
-                try stage("CoreCLR and managed probes")
-                let (rc, elapsed) = runtimeProbe(graphics: 0)
-                if !result(headlessFile, name: "CoreCLR and managed probes", rc: rc, seconds: elapsed) {
-                    rows.append(["name": "SDL, Metal and FAudio probes", "status": "SKIPPED", "reason": "Managed phase failed"])
-                    watchdog.cancel()
-                    let report = try finish()
-                    DispatchQueue.main.async { completion(.success(report)) }
-                    return
+                var hostHealthy = true
+                for phase in [RuntimePhase.core, .graphics, .hooks] {
+                    if hostHealthy {
+                        hostHealthy = try runProbe(phase)
+                    } else {
+                        rows.append(["name": phase.title, "status": "SKIPPED", "reason": "Native host call failed"])
+                    }
                 }
-                try stage("SDL, Metal and FAudio probes")
-                DispatchQueue.main.async {
-                    let (graphicsRC, graphicsSeconds) = runtimeProbe(graphics: 1)
-                    result(graphicsFile, name: "SDL, Metal and FAudio probes", rc: graphicsRC, seconds: graphicsSeconds)
-                    watchdog.cancel()
-                    do { completion(.success(try finish())) }
-                    catch { completion(.failure(error)) }
-                }
+                watchdog.cancel()
+                let report = try finish()
+                DispatchQueue.main.async { completion(.success(report)) }
             } catch {
                 watchdog.cancel()
                 DispatchQueue.main.async { completion(.failure(error)) }

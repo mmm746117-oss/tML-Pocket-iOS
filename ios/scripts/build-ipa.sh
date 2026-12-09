@@ -18,7 +18,7 @@ IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 echo "=== Host content-import regression tests ==="
 TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "${TEST_DIR}"' EXIT
-xcrun --sdk macosx swiftc -o "${TEST_DIR}/content-tests" ios/app/ZipExtractor.swift ios/app/ContentInventory.swift ios/app/TmodHeader.swift ios/tests/ContentPreflightTests.swift
+xcrun --sdk macosx swiftc -o "${TEST_DIR}/content-tests" ios/app/ZipExtractor.swift ios/app/ContentInventory.swift ios/app/TmodHeader.swift ios/app/QualificationLog.swift ios/tests/ContentPreflightTests.swift
 python3 ios/tests/make-fixtures.py "${TEST_DIR}/fixtures"
 "${TEST_DIR}/content-tests" "${TEST_DIR}/fixtures"
 python3 ios/tests/test_prepare_terraria_content.py
@@ -199,6 +199,7 @@ xcrun --sdk iphoneos swiftc \
     "${REPO_ROOT}/ios/app/LauncherViewController.swift" \
     "${REPO_ROOT}/ios/app/TmodHeader.swift" \
     "${REPO_ROOT}/ios/app/SystemQualification.swift" \
+    "${REPO_ROOT}/ios/app/QualificationLog.swift" \
     "${REPO_ROOT}/ios/app/ContentInventory.swift" \
     "${REPO_ROOT}/ios/app/ZipExtractor.swift" \
     -o "${APP_DIR}/tMLPocket"

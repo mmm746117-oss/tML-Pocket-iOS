@@ -11,239 +11,221 @@ namespace MobileLauncher.Ios;
 /// </summary>
 public static class IosSelfTest
 {
-    public static int Run(bool graphics)
+    public static int Run(string phase) => phase switch
+    {
+        "--ios-selftest" => RunCoreProbes(),
+        "--ios-selftest-graphics" => RunGraphicsProbes(),
+        "--ios-selftest-hooks" => RunHookProbes(),
+        _ => throw new ArgumentOutOfRangeException(nameof(phase))
+    };
+
+    // Publish each result to the native log immediately. The qualification path
+    // does not require the managed Console sink or reflection-based JSON writer.
+    private static void Record(string name, string status) =>
+        Stage("probe|" + status + "|" + name);
+
+    private static void RecordFailure(string name, Exception error)
+    {
+        Record(name, "FAIL");
+        Stage("probe-error|" + error.GetType().Name);
+    }
+
+    private static int RunCoreProbes()
     {
         int failures = 0;
-        var results = new List<object>();
-        void Record(string name, string status) => results.Add(new { name, status });
-        Console.WriteLine("=== tML Pocket iOS Vertical-Slice Self-Test ===");
+        Stage("managed-runtime-info");
+        Stage("qualification-runtime|" + RuntimeInformation.FrameworkDescription);
 
-        if (!graphics)
+        Stage("managed-dynamic-delegate");
+        bool noJit = IosPlatformSetup.IsInterpreterMode();
+        if (noJit || NativeIosMonoMod.IsJitEnabled() == 0 || !RuntimeFeature.IsDynamicCodeCompiled)
         {
-            Stage("managed-runtime-info");
-            // 1. Runtime & JIT
-            bool jit = NativeIosMonoMod.IsJitEnabled() != 0;
-            bool noJit = IosPlatformSetup.IsInterpreterMode();
-            Console.WriteLine(
-                $"[INFO] Framework={RuntimeInformation.FrameworkDescription} " +
-                $"OS={RuntimeInformation.OSDescription} " +
-                $"Arch={RuntimeInformation.ProcessArchitecture} " +
-                $"JIT={(jit ? "ACTIVE" : "INACTIVE")} " +
-                $"InterpMode={Environment.GetEnvironmentVariable("DOTNET_InterpMode") ?? "<default>"} " +
-                $"NoJitMode={(noJit ? "ON" : "OFF")}");
-
-            Stage("managed-dynamic-delegate");
-            if (noJit || !jit || !RuntimeFeature.IsDynamicCodeCompiled)
-            {
-                Record("Managed JIT delegate execution", noJit ? "SKIPPED" : "UNSUPPORTED");
-            }
-            else
-            {
-                try
-                {
-                    var method = new System.Reflection.Emit.DynamicMethod("QualificationAddOne", typeof(int), new[] { typeof(int) });
-                    var il = method.GetILGenerator();
-                    il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
-                    il.Emit(System.Reflection.Emit.OpCodes.Ldc_I4_1);
-                    il.Emit(System.Reflection.Emit.OpCodes.Add);
-                    il.Emit(System.Reflection.Emit.OpCodes.Ret);
-                    var fn = method.CreateDelegate<Func<int, int>>();
-                    if (fn(41) != 42) throw new InvalidOperationException("Unexpected delegate result");
-                    Record("Managed JIT delegate execution", "PASS");
-                }
-                catch (Exception ex)
-                {
-                    failures++;
-                    Record("Managed JIT delegate execution", "FAIL");
-                    Console.Error.WriteLine($"[FAIL] JIT delegate: {ex.GetType().Name}");
-                }
-            }
-
-            Stage("native-bridge");
-            // 2. Native C Bridge
-            try
-            {
-                Stage("native-bridge-display");
-                long packed = BridgeGetDisplaySize();
-                int w = (int)(packed >> 32);
-                int h = (int)(packed & uint.MaxValue);
-                if (w <= 0 || h <= 0)
-                    throw new InvalidOperationException("UIKit has not published valid display dimensions.");
-                Stage("native-bridge-thermal");
-                int thermal = BridgeGetThermalPressure();
-                Stage("native-bridge-memory");
-                int pssKiB = BridgeRecentProcessPssKiB();
-                Stage("native-bridge-complete");
-                Record("Native bridge", "PASS");
-                Console.WriteLine($"[PASS] Native bridge: display={w}x{h}, thermal={thermal}, footprint={pssKiB / 1024} MiB");
-            }
-            catch (Exception ex)
-            {
-                failures++;
-                Record("Native bridge", "FAIL");
-                Console.Error.WriteLine($"[FAIL] Native bridge: {ex}");
-            }
-
-            Stage("prepared-hooks");
-            // 3. ManagedHookSlot (No-JIT managed On_* hook chain + IL skip)
-            try
-            {
-                VerifyManagedHookSlot();
-                Record("Prepared managed hooks", "PASS");
-                Console.WriteLine("[PASS] ManagedHookSlot (No-JIT): baseline=21 -> hooked=121 -> chained=131 -> removed=121 -> cleared=21");
-            }
-            catch (Exception ex)
-            {
-                failures++;
-                Record("Prepared managed hooks", "FAIL");
-                Console.Error.WriteLine($"[FAIL] ManagedHookSlot (No-JIT): {ex}");
-            }
-
-            Stage("runtime-detours");
-            // 4. MonoMod ARM64 Detouring via IosSystem (native MonoMod mode only)
-            if (IosPlatformSetup.UseCecilPatcher())
-            {
-                Record("Native MonoMod hook", "SKIPPED");
-                Console.WriteLine(
-                    $"[SKIPPED] MonoMod IosSystem hook: (Cecil pre-patcher active; DOTNET_InterpMode={Environment.GetEnvironmentVariable("DOTNET_InterpMode") ?? "0"})");
-            }
-            else
-            {
-                try
-                {
-                    JitHookProbe.Verify();
-                    Record("Native MonoMod hook", "PASS");
-                    Console.WriteLine("[PASS] MonoMod IosSystem hook: baseline=21 -> hooked=121 -> restored=21");
-                }
-                catch (Exception ex)
-                {
-                    failures++;
-                    Record("Native MonoMod hook", "FAIL");
-                    Console.Error.WriteLine($"[FAIL] MonoMod IosSystem hook: {ex}");
-                }
-            }
-
+            Record("Managed JIT delegate execution", noJit ? "SKIPPED" : "UNSUPPORTED");
         }
         else
         {
-            Stage("sdl-initialize");
-            bool sdlInitialized = false;
             try
             {
-                SdlSetMainReady();
-                int rc = SdlInit(0x00000020u | 0x00000010u); // SDL_INIT_VIDEO | SDL_INIT_AUDIO
-                if (rc != 0)
-                {
-                    string err = Marshal.PtrToStringUTF8(SdlGetError()) ?? "unknown";
-                    throw new InvalidOperationException($"SDL_Init failed ({rc}): {err}");
-                }
-
-                sdlInitialized = true;
-                string video = Marshal.PtrToStringUTF8(SdlGetCurrentVideoDriver()) ?? "<null>";
-                string audio = Marshal.PtrToStringUTF8(SdlGetCurrentAudioDriver()) ?? "<null>";
-                Record("SDL initialization", "PASS");
-                Console.WriteLine($"[PASS] SDL2-compat/SDL3 init: video={video}, audio={audio}");
+                var method = new System.Reflection.Emit.DynamicMethod("QualificationAddOne", typeof(int), new[] { typeof(int) });
+                var il = method.GetILGenerator();
+                il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+                il.Emit(System.Reflection.Emit.OpCodes.Ldc_I4_1);
+                il.Emit(System.Reflection.Emit.OpCodes.Add);
+                il.Emit(System.Reflection.Emit.OpCodes.Ret);
+                var fn = method.CreateDelegate<Func<int, int>>();
+                if (fn(41) != 42) throw new InvalidOperationException("Unexpected delegate result");
+                Record("Managed JIT delegate execution", "PASS");
             }
             catch (Exception ex)
             {
                 failures++;
-                Record("SDL initialization", "FAIL");
-                Console.Error.WriteLine($"[FAIL] SDL2-compat/SDL3 init: {ex}");
+                RecordFailure("Managed JIT delegate execution", ex);
             }
-
-            Stage("metal-device");
-            // 5. FNA3D Metal library & driver probe
-            try
-            {
-                if (!sdlInitialized) throw new InvalidOperationException("SDL failed to initialize");
-                uint linked = Fna3dLinkedVersion();
-                uint major = linked / 10000;
-                uint minor = (linked % 10000) / 100;
-                uint patch = linked % 100;
-                uint attrs = Fna3dPrepareWindowAttributes();
-                Console.WriteLine($"[PASS] FNA3D loaded: version={major}.{minor}.{patch}, windowAttrs=0x{attrs:X}");
-
-                IntPtr win = SdlCreateWindow("tMLPocketSelfTest", 0, 0, 640, 360, attrs | 0x00000008u); // SDL_WINDOW_HIDDEN
-                if (win != IntPtr.Zero)
-                {
-                    var pp = new Fna3dPresentationParameters
-                    {
-                        BackBufferWidth = 640,
-                        BackBufferHeight = 360,
-                        BackBufferFormat = 0, // Color
-                        MultiSampleCount = 0,
-                        DeviceWindowHandle = win,
-                        IsFullScreen = 1,
-                        DepthStencilFormat = 2, // Depth24Stencil8
-                        PresentationInterval = 1,
-                        DisplayOrientation = 0,
-                        RenderTargetUsage = 0
-                    };
-                    try
-                    {
-                        IntPtr dev = Fna3dCreateDevice(ref pp, 0);
-                        if (dev == IntPtr.Zero)
-                        {
-                            string sdlErr = Marshal.PtrToStringUTF8(SdlGetError()) ?? "none";
-                            throw new InvalidOperationException($"FNA3D_CreateDevice returned null (Metal/SDL_GPU init failed; SDL_GetError={sdlErr})");
-                        }
-
-                        Record("Metal device creation", "PASS");
-                        Console.WriteLine($"[PASS] FNA3D Metal device created: 0x{dev.ToInt64():X}");
-                        Fna3dDestroyDevice(dev);
-                    }
-                    finally { SdlDestroyWindow(win); }
-                }
-                else
-                {
-                    string err = Marshal.PtrToStringUTF8(SdlGetError()) ?? "unknown";
-                    throw new InvalidOperationException($"SDL_CreateWindow failed: {err}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failures++;
-                Record("SDL / Metal", "FAIL");
-                Console.Error.WriteLine($"[FAIL] FNA3D Metal probe: {ex}");
-            }
-            finally
-            {
-                if (sdlInitialized)
-                {
-                    // Leave SDL cleanly shut down so a subsequent tModLoader launch initializes fresh.
-                    SdlQuit();
-                }
-            }
-
-            Stage("faudio-engine");
-            // 6. FAudio library load probe
-            try
-            {
-                uint faudioVer = FAudioLinkedVersion();
-                uint hr = FAudioCreate(out IntPtr engine, 0, uint.MaxValue);
-                if (hr != 0 || engine == IntPtr.Zero)
-                    throw new InvalidOperationException($"FAudioCreate failed (0x{hr:X8})");
-                FAudioRelease(engine);
-                Record("FAudio engine creation", "PASS");
-                Console.WriteLine($"[PASS] FAudio engine: version={faudioVer}");
-            }
-            catch (Exception ex)
-            {
-                failures++;
-                Record("FAudio engine creation", "FAIL");
-                Console.Error.WriteLine($"[FAIL] FAudio probe: {ex}");
-            }
-
         }
 
-        Stage("managed-report-write");
-        Console.WriteLine(failures == 0
-            ? "=== SELF-TEST PASSED (0 failures) ==="
-            : $"=== SELF-TEST FINISHED ({failures} failure(s)) ===");
-        string cache = Environment.GetEnvironmentVariable("TML_ANDROID_CACHE")
-            ?? throw new InvalidOperationException("Missing diagnostics cache");
-        File.WriteAllText(Path.Combine(cache, graphics ? "qualification-graphics.json" : "qualification-headless.json"),
-            System.Text.Json.JsonSerializer.Serialize(new { runtime = RuntimeInformation.FrameworkDescription, results }));
+        try
+        {
+            Stage("native-bridge-display");
+            long packed = BridgeGetDisplaySize();
+            int w = (int)(packed >> 32);
+            int h = (int)(packed & uint.MaxValue);
+            if (w <= 0 || h <= 0)
+                throw new InvalidOperationException("UIKit has not published valid display dimensions.");
+            Record("Native bridge display", "PASS");
+
+            Stage("native-bridge-thermal");
+            int thermal = BridgeGetThermalPressure();
+            if (thermal is < 0 or > 2)
+                throw new InvalidOperationException("Unexpected native thermal status.");
+            Record("Native bridge thermal", "PASS");
+
+            Stage("native-bridge-memory");
+            if (BridgeRecentProcessPssKiB() <= 0)
+                throw new InvalidOperationException("The native process footprint is unavailable.");
+            Record("Native bridge memory", "PASS");
+            Stage("native-bridge-complete");
+        }
+        catch (Exception ex)
+        {
+            failures++;
+            RecordFailure("Native bridge", ex);
+        }
+
+        return failures == 0 ? 0 : 1;
+    }
+
+    private static int RunHookProbes()
+    {
+        int failures = 0;
+        Stage("prepared-hooks");
+        try
+        {
+            VerifyManagedHookSlot();
+            Record("Prepared managed hooks", "PASS");
+        }
+        catch (Exception ex)
+        {
+            failures++;
+            RecordFailure("Prepared managed hooks", ex);
+        }
+
+        Stage("runtime-detours");
+        if (IosPlatformSetup.UseCecilPatcher())
+        {
+            Record("Native MonoMod hook", "SKIPPED");
+        }
+        else
+        {
+            try
+            {
+                JitHookProbe.Verify();
+                Record("Native MonoMod hook", "PASS");
+            }
+            catch (Exception ex)
+            {
+                failures++;
+                RecordFailure("Native MonoMod hook", ex);
+            }
+        }
+        return failures == 0 ? 0 : 1;
+    }
+
+    private static int RunGraphicsProbes()
+    {
+        int failures = 0;
+        bool sdlInitialized = false;
+        try
+        {
+            Stage("sdl-initialize");
+            SdlSetMainReady();
+            if (SdlInit(0x00000020u | 0x00000010u) != 0) // SDL_INIT_VIDEO | SDL_INIT_AUDIO
+                throw new InvalidOperationException("SDL_Init failed.");
+            sdlInitialized = true;
+            Record("SDL initialization", "PASS");
+        }
+        catch (Exception ex)
+        {
+            failures++;
+            RecordFailure("SDL initialization", ex);
+        }
+
+        if (sdlInitialized)
+        {
+            try
+            {
+                Stage("metal-prepare-window");
+                uint attrs = Fna3dPrepareWindowAttributes();
+                Stage("metal-create-window");
+                IntPtr win = SdlCreateWindow("tMLPocketSelfTest", 0, 0, 640, 360, attrs | 0x00000008u); // SDL_WINDOW_HIDDEN
+                if (win == IntPtr.Zero)
+                    throw new InvalidOperationException("SDL_CreateWindow failed.");
+
+                var pp = new Fna3dPresentationParameters
+                {
+                    BackBufferWidth = 640,
+                    BackBufferHeight = 360,
+                    BackBufferFormat = 0, // Color
+                    MultiSampleCount = 0,
+                    DeviceWindowHandle = win,
+                    IsFullScreen = 1,
+                    DepthStencilFormat = 2, // Depth24Stencil8
+                    PresentationInterval = 1,
+                    DisplayOrientation = 0,
+                    RenderTargetUsage = 0
+                };
+                try
+                {
+                    Stage("metal-device");
+                    IntPtr dev = Fna3dCreateDevice(ref pp, 0);
+                    if (dev == IntPtr.Zero)
+                        throw new InvalidOperationException("FNA3D_CreateDevice failed.");
+                    Stage("metal-destroy-device");
+                    Fna3dDestroyDevice(dev);
+                }
+                finally
+                {
+                    Stage("metal-destroy-window");
+                    SdlDestroyWindow(win);
+                }
+                Record("Metal device creation", "PASS");
+            }
+            catch (Exception ex)
+            {
+                failures++;
+                RecordFailure("Metal device creation", ex);
+            }
+        }
+        else
+        {
+            Record("Metal device creation", "SKIPPED");
+        }
+
+        // FAudio's SDL backend can use the active audio subsystem. Release the
+        // engine before tearing down SDL so game launch can initialize fresh.
+        try
+        {
+            Stage("faudio-engine");
+            uint hr = FAudioCreate(out IntPtr engine, 0, uint.MaxValue);
+            if (hr != 0 || engine == IntPtr.Zero)
+                throw new InvalidOperationException("FAudioCreate failed.");
+            Stage("faudio-release");
+            FAudioRelease(engine);
+            Record("FAudio engine creation", "PASS");
+        }
+        catch (Exception ex)
+        {
+            failures++;
+            RecordFailure("FAudio engine creation", ex);
+        }
+        finally
+        {
+            if (sdlInitialized)
+            {
+                Stage("sdl-quit");
+                SdlQuit();
+            }
+        }
+
         return failures == 0 ? 0 : 1;
     }
 
@@ -260,7 +242,7 @@ public static class IosSelfTest
             int before = TargetMethod(20);
             if (before != 21)
             {
-                throw new InvalidOperationException($"Unexpected baseline return {before}");
+                throw new InvalidOperationException("Native hook baseline did not return 21.");
             }
 
             var targetInfo = typeof(IosSelfTest).GetMethod(
@@ -272,14 +254,14 @@ public static class IosSelfTest
                 int hooked = TargetMethod(20);
                 if (hooked != 121)
                 {
-                    throw new InvalidOperationException($"Hook returned {hooked}, expected 121");
+                    throw new InvalidOperationException("Native hook did not return 121.");
                 }
             }
 
             int after = TargetMethod(20);
             if (after != 21)
             {
-                throw new InvalidOperationException($"Unhooked return {after}, expected 21");
+                throw new InvalidOperationException("Native hook removal did not restore 21.");
             }
         }
     }
@@ -290,44 +272,47 @@ public static class IosSelfTest
         ManagedHookSlot.ResetAll();
         try
         {
+            Stage("prepared-hook-register");
             ManagedHookSlot.RegisterPrepared(key, typeof(SelfTestSlotBinder));
             int baseline = SelfTestSlotBinder.Call(20);
             if (baseline != 21)
             {
-                throw new InvalidOperationException($"ManagedHookSlot baseline={baseline}, expected 21");
+                throw new InvalidOperationException("ManagedHookSlot baseline did not return 21.");
             }
 
             Func<Func<int, int>, int, int> add100 = (orig, x) => orig(x) + 100;
             Func<Func<int, int>, int, int> add10 = (orig, x) => orig(x) + 10;
 
+            Stage("prepared-hook-first-add");
             ManagedHookSlot.Add(key, add100);
             int hooked = SelfTestSlotBinder.Call(20);
             if (hooked != 121)
             {
-                throw new InvalidOperationException($"ManagedHookSlot hooked={hooked}, expected 121");
+                throw new InvalidOperationException("ManagedHookSlot hooked did not return 121.");
             }
 
             ManagedHookSlot.Add(key, add10);
             int chained = SelfTestSlotBinder.Call(20);
             if (chained != 131)
             {
-                throw new InvalidOperationException($"ManagedHookSlot chained={chained}, expected 131");
+                throw new InvalidOperationException("ManagedHookSlot chained did not return 131.");
             }
 
             ManagedHookSlot.Remove(key, add10);
             int removed = SelfTestSlotBinder.Call(20);
             if (removed != 121)
             {
-                throw new InvalidOperationException($"ManagedHookSlot removed={removed}, expected 121");
+                throw new InvalidOperationException("ManagedHookSlot removed did not return 121.");
             }
 
             ManagedHookSlot.ClearAll();
             int cleared = SelfTestSlotBinder.Call(20);
             if (cleared != 21)
             {
-                throw new InvalidOperationException($"ManagedHookSlot cleared={cleared}, expected 21");
+                throw new InvalidOperationException("ManagedHookSlot cleared did not return 21.");
             }
 
+            Stage("prepared-hook-reject-unprepared");
             // Confirm unprepared AddForMethod rejects cleanly and unsupported IL modification is reported to the caller.
             var method = typeof(IosSelfTest).GetMethod(
                 nameof(TargetMethod),
@@ -419,15 +404,6 @@ public static class IosSelfTest
     [DllImport("SDL2", EntryPoint = "SDL_Quit", CallingConvention = CallingConvention.Cdecl)]
     private static extern void SdlQuit();
 
-    [DllImport("SDL2", EntryPoint = "SDL_GetError", CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr SdlGetError();
-
-    [DllImport("SDL2", EntryPoint = "SDL_GetCurrentVideoDriver", CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr SdlGetCurrentVideoDriver();
-
-    [DllImport("SDL2", EntryPoint = "SDL_GetCurrentAudioDriver", CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr SdlGetCurrentAudioDriver();
-
     [DllImport("SDL2", EntryPoint = "SDL_CreateWindow", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr SdlCreateWindow(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string title,
@@ -439,9 +415,6 @@ public static class IosSelfTest
 
     [DllImport("SDL2", EntryPoint = "SDL_DestroyWindow", CallingConvention = CallingConvention.Cdecl)]
     private static extern void SdlDestroyWindow(IntPtr window);
-
-    [DllImport("FNA3D", EntryPoint = "FNA3D_LinkedVersion", CallingConvention = CallingConvention.Cdecl)]
-    private static extern uint Fna3dLinkedVersion();
 
     [DllImport("FNA3D", EntryPoint = "FNA3D_PrepareWindowAttributes", CallingConvention = CallingConvention.Cdecl)]
     private static extern uint Fna3dPrepareWindowAttributes();
@@ -457,6 +430,4 @@ public static class IosSelfTest
     [DllImport("FAudio", EntryPoint = "FAudio_Release", CallingConvention = CallingConvention.Cdecl)]
     private static extern uint FAudioRelease(IntPtr engine);
 
-    [DllImport("FAudio", EntryPoint = "FAudioLinkedVersion", CallingConvention = CallingConvention.Cdecl)]
-    private static extern uint FAudioLinkedVersion();
 }
