@@ -123,8 +123,9 @@ final class IosLauncherState {
 
     func latestRuntimeCrashReport() -> URL? {
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        // CoreCLR stores reports below a hidden .dotnet directory.
         guard let files = FileManager.default.enumerator(at: runtimeCrashDirectory,
-                includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return nil }
+                includingPropertiesForKeys: keys) else { return nil }
         var latest: (url: URL, modified: Date)?
         for case let path as URL in files where path.lastPathComponent.hasSuffix(".crashreport.json") {
             guard let values = try? path.resourceValues(forKeys: Set(keys)),
