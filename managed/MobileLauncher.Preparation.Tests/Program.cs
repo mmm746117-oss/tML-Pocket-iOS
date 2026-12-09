@@ -50,6 +50,7 @@ try
     var prepared = TestPreparation("nested synthetic package", source, Path.Combine(root, "synthetic-cache"), checkpoints);
     VerifyNestedPreparation(prepared, reLogic);
     TestInventoryFailure(Path.Combine(root, "invalid-inventory"), checkpoints);
+    TestUnrecognizedVerifierFailure(Path.Combine(root, "unrecognized-verifier"), checkpoints);
     TestCompanionNameResolution(Path.Combine(root, "companions"));
     if (args.Length == 4)
         TestPreparation("official release", Path.GetFullPath(args[3]), Path.Combine(root, "release-cache"), checkpoints);
@@ -64,7 +65,6 @@ finally
 static string TestPreparation(string label, string source, string cache, Checkpoints checkpoints)
 {
     var sourceHash = Hash(source);
-    var sourceVerifier = VerifierInstructions(source);
     var supportAssembly = typeof(IosNoJitPatcher).Assembly;
     var bridge = new PreparationBridge(Path.GetDirectoryName(source)!, cache, Environment.CurrentManagedThreadId);
     var loadedPaths = new ConcurrentBag<string>();
@@ -92,7 +92,7 @@ static string TestPreparation(string label, string source, string cache, Checkpo
         Assert(bridge.Statuses.All(s => !string.IsNullOrWhiteSpace(s.Detail)), "Progress descriptions must be nonempty");
         string prepared = Directory.GetFiles(cache, Path.GetFileName(source), SearchOption.AllDirectories).Single();
         Assert(File.Exists(Path.Combine(Path.GetDirectoryName(prepared)!, ".ready")), "Preparation did not publish its cache");
-        Assert(sourceVerifier.SequenceEqual(VerifierInstructions(prepared)), "Bootstrap preparation changed the installation verifier");
+        VerifyInstallationAdaptation(source, prepared);
 
         checkpoints.Reset();
         bridge.Statuses.Clear();
@@ -150,7 +150,9 @@ static string WriteFixture(string directory, string name, string? dependencyPath
     method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
     launch.Methods.Add(method);
     module.Types.Add(launch);
-    var verifier = new TypeDefinition("Terraria.ModLoader.Engine", "InstallVerifier", Mono.Cecil.TypeAttributes.Public, module.TypeSystem.Object);
+    // An unrelated method must remain unchanged while the fixture exercises
+    // preparation. Real InstallVerifier shapes are covered by the release test.
+    var verifier = new TypeDefinition("PreparationFixture", "VerificationSentinel", Mono.Cecil.TypeAttributes.Public, module.TypeSystem.Object);
     var check = new MethodDefinition("IsValid", Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Static, module.TypeSystem.Boolean);
     check.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
     check.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
@@ -262,13 +264,114 @@ static byte[] Hash(string path)
     return SHA256.HashData(stream);
 }
 
-static string[] VerifierInstructions(string path)
+static void TestUnrecognizedVerifierFailure(string root, Checkpoints checkpoints)
 {
-    using var module = ModuleDefinition.ReadModule(path);
-    var verifier = module.GetType("Terraria.ModLoader.Engine.InstallVerifier")
-        ?? throw new InvalidDataException("No installation-verifier fixture was found");
-    return verifier.Methods.Where(m => m.HasBody)
-        .SelectMany(m => m.Body.Instructions.Select(i => $"{m.FullName} {i}")).ToArray();
+    string source = WriteFixture(root, "tModLoader");
+    using (var module = ModuleDefinition.ReadModule(source, new ReaderParameters { InMemory = true }))
+    {
+        // A future or incomplete verifier must never be published as ready.
+        var verifier = new TypeDefinition("Terraria.ModLoader.Engine", "InstallVerifier",
+            Mono.Cecil.TypeAttributes.Public, module.TypeSystem.Object);
+        var initializer = new MethodDefinition(".cctor", Mono.Cecil.MethodAttributes.Private | Mono.Cecil.MethodAttributes.Static |
+            Mono.Cecil.MethodAttributes.SpecialName | Mono.Cecil.MethodAttributes.RTSpecialName, module.TypeSystem.Void);
+        initializer.Body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "unsupported-platform-profile"));
+        initializer.Body.Instructions.Add(Instruction.Create(OpCodes.Pop));
+        initializer.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        verifier.Methods.Add(initializer);
+        var startup = new MethodDefinition("Startup", Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Static,
+            module.TypeSystem.Void);
+        startup.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        verifier.Methods.Add(startup);
+        module.Types.Add(verifier);
+        module.Write(source);
+    }
+
+    byte[] originalHash = Hash(source);
+    string cache = Path.Combine(root, "cache");
+    var bridge = new PreparationBridge(root, cache, Environment.CurrentManagedThreadId);
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+        checkpoints.Reset();
+        bridge.Statuses.Clear();
+        bool rejected = false;
+        try
+        {
+            var entrypoint = new TmlLoaderEntrypoint();
+            Task.Run(() => entrypoint.PrepareIosAssemblies(source, bridge, typeof(IosNoJitPatcher).Assembly)).GetAwaiter().GetResult();
+        }
+        catch (TargetInvocationException error) when (error.GetBaseException() is NotSupportedException or InvalidDataException)
+        {
+            rejected = error.GetBaseException().Message.Contains("installation verifier", StringComparison.OrdinalIgnoreCase);
+        }
+        Assert(rejected, "An unrecognized verifier must stop the real Bootstrap preparation with an actionable error");
+        var stages = checkpoints.Read();
+        Assert(stages.Contains("game-prepare-tml-patch") &&
+            !stages.Contains("game-prepare-cache-publish") && !stages.Contains("game-prepare-cache-hit") &&
+            !stages.Contains("game-preparation-ready") && !stages.Contains("game-invoke-entry"),
+            "Failed verifier adaptation must not publish, reuse or launch a prepared game");
+        Assert(!bridge.Statuses.Any(status => status.Percent == 100), "A failed preparation must not report completion");
+        Assert(!Directory.Exists(cache) || !Directory.EnumerateFiles(cache, ".ready", SearchOption.AllDirectories).Any(),
+            "A failed verifier adaptation must not leave a ready cache marker");
+        Assert(originalHash.SequenceEqual(Hash(source)), "Failed preparation changed the imported assembly");
+    }
+    Console.WriteLine("PASS unsupported verifier stops Bootstrap preparation on retry without publishing a ready cache");
+}
+
+static void VerifyInstallationAdaptation(string source, string prepared)
+{
+    using var original = ModuleDefinition.ReadModule(source);
+    using var rewritten = ModuleDefinition.ReadModule(prepared);
+    var verifier = original.GetType("Terraria.ModLoader.Engine.InstallVerifier");
+    if (verifier is null)
+    {
+        var sentinel = original.GetType("PreparationFixture.VerificationSentinel")
+            ?? throw new InvalidDataException("No preparation verification sentinel was found");
+        var preparedSentinel = rewritten.GetType(sentinel.FullName)
+            ?? throw new InvalidDataException("Preparation removed the verification sentinel");
+        Assert(Instructions(sentinel.Methods.Single()).SequenceEqual(Instructions(preparedSentinel.Methods.Single())),
+            "Bootstrap preparation changed the unrelated verification sentinel");
+        return;
+    }
+
+    var preparedVerifier = rewritten.GetType(verifier.FullName)
+        ?? throw new InvalidDataException("Preparation removed the installation verifier");
+    Assert(verifier.Methods.Select(method => method.FullName).SequenceEqual(
+        preparedVerifier.Methods.Select(method => method.FullName)), "Preparation changed the verifier method inventory");
+    foreach (var method in verifier.Methods)
+    {
+        var patched = preparedVerifier.Methods.Single(candidate => candidate.FullName == method.FullName);
+        Assert(method.HasBody == patched.HasBody, "Preparation changed the verifier method implementation kind: " + method.Name);
+        if (method.Name is ".cctor" or "DetectPlatform")
+        {
+            Assert(!Instructions(method).SequenceEqual(Instructions(patched)),
+                "The desktop installation adapter was not applied to " + method.Name);
+            continue;
+        }
+
+        Assert(Instructions(method).SequenceEqual(Instructions(patched)),
+            "Bootstrap preparation changed upstream installation verification: " + method.Name);
+    }
+    foreach (string retainedMethod in new[] { "Startup", "CheckGoG", "CheckSteam", "HashMatchesFile", "ToByteArray" })
+        Assert(preparedVerifier.Methods.Any(method => method.Name == retainedMethod && method.HasBody),
+            "The official release must retain its upstream verifier method: " + retainedMethod);
+
+    var cctor = preparedVerifier.Methods.Single(method => method.Name == ".cctor");
+    var strings = cctor.Body.Instructions.Where(instruction => instruction.OpCode == OpCodes.Ldstr)
+        .Select(instruction => (string)instruction.Operand).ToArray();
+    Assert(strings.Contains("efccd835e6b54697e05e8a4b72d935cd") &&
+        strings.Contains("4530e0acfa4c789f462addb77b405ccb") && strings.Contains("Terraria_v1.4.4.9.exe"),
+        "Official release preparation must select its Windows 1.4.4.9 executable hashes and versioned filename");
+    var detect = preparedVerifier.Methods.Single(method => method.Name == "DetectPlatform");
+    Assert(detect.Body.Instructions.Any(instruction => instruction.OpCode == OpCodes.Call &&
+        instruction.Operand is MethodReference called && called.DeclaringType.FullName == typeof(IosNoJitBridge).FullName &&
+        called.Name == nameof(IosNoJitBridge.ResolveImportedTerrariaExecutable)),
+        "The prepared verifier must resolve the imported installation through the configured iOS bridge");
+}
+
+static string[] Instructions(MethodDefinition method)
+{
+    if (!method.HasBody) return [];
+    return method.Body.Instructions.Select(instruction => instruction.ToString()).ToArray();
 }
 
 static void AssertOrdered(IReadOnlyList<string> actual, params string[] expected)

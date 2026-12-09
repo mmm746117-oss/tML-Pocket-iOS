@@ -154,6 +154,42 @@ public static class IosNoJitBridge
         Console.WriteLine("[iOS No-JIT] Offline workshop metadata initialized; desktop Steam API disabled.");
     }
 
+    public static string ResolveImportedTerrariaExecutable(
+        string versionedExeName, string vanillaExeName, out string detectionDetails)
+    {
+        detectionDetails = "Imported Windows installation; upstream offline executable hash verification";
+        if (string.IsNullOrWhiteSpace(_contentRoot))
+            throw new InvalidOperationException("No Terraria Content directory configured for installation verification.");
+
+        string content = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_contentRoot));
+        if (!Directory.Exists(content) || !Directory.Exists(Path.Combine(content, "Images")))
+            throw new DirectoryNotFoundException("The imported Terraria Content/Images directory is missing: " + content);
+
+        string installation = Path.GetDirectoryName(content)
+            ?? throw new InvalidOperationException("The imported Terraria Content directory has no installation parent.");
+        foreach (string name in new[] { versionedExeName, vanillaExeName })
+        {
+            if (string.IsNullOrWhiteSpace(name) || name != Path.GetFileName(name) ||
+                name.Contains('/') || name.Contains('\\') || !name.EndsWith(".exe", StringComparison.Ordinal))
+                throw new InvalidOperationException("The imported tModLoader executable verification filename is invalid.");
+        }
+
+        // Preserve upstream's versioned-backup precedence. CheckGoG creates that
+        // backup after the first successful check, and verifies its bytes again
+        // on every later launch. Never probe the working directory or Steam.
+        foreach (string name in new[] { versionedExeName, vanillaExeName })
+        {
+            string candidate = Path.Combine(installation, name);
+            if (!File.Exists(candidate)) continue;
+            Console.WriteLine("[iOS No-JIT] Verifying imported Windows Terraria executable without execution: " + candidate);
+            return candidate;
+        }
+
+        throw new FileNotFoundException(
+            "Terraria.exe is missing beside the imported Content directory. Import your existing complete Windows Terraria ZIP, including Terraria.exe and Content.",
+            Path.Combine(installation, vanillaExeName));
+    }
+
     public static void InitTMLContentManager(object? mainInstance)
     {
         if (mainInstance is null)

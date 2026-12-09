@@ -19,7 +19,7 @@ public sealed record NoJitPatchResult(
 /// </summary>
 public static class IosNoJitPatcher
 {
-    private const string PatcherVersion = "tml-ios-nojit-v6";
+    private const string PatcherVersion = "tml-ios-nojit-v7";
     private const string DetourError =
         "Runtime detours are unavailable on iOS in No-JIT (interpreter) mode. Enable JIT (StikDebug/TrollStore) to use this mod.";
 
@@ -214,7 +214,9 @@ public static class IosNoJitPatcher
 
     internal static int PatchTModLoaderModule(ModuleDefinition mod, IEnumerable<string>? preparedHookTargets = null)
     {
-        int count = 0;
+        // Select the imported Windows verification profile without changing the
+        // upstream executable hash checks or invoking desktop native libraries.
+        int count = IosInstallVerifierPatcher.Patch(mod);
 
         // 0. Bypass desktop MonoLaunch platform checks (RuntimeInformation.IsOSPlatform(OSX) is false on iOS).
         if (TryGetMethod(mod, "Terraria.MonoLaunch", "get_NativePlatformDir") is { HasBody: true } nativePlatDir)

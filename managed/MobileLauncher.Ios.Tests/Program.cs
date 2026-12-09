@@ -15,6 +15,7 @@ try
     TestRuntimeCompatibility();
     TestManagedHookSlotBasics();
     TestCecilPatcherEndToEnd(tempRoot);
+    InstallVerifierTests.Run(tempRoot);
     TestPreparationFailureRecovery(tempRoot);
     TestPreparationLibrarySnapshot(tempRoot);
     if (args.Length != 0)
@@ -132,23 +133,15 @@ static void TestRuntimeCompatibility()
 
 static void TestReleasePreparation(string source, string tempRoot)
 {
-    static string[] VerifierInstructions(string path)
-    {
-        using var module = ModuleDefinition.ReadModule(path);
-        var verifier = module.GetType("Terraria.ModLoader.Engine.InstallVerifier")
-            ?? throw new InvalidDataException("Release has no recognized installation verifier");
-        return verifier.Methods.Where(m => m.HasBody)
-            .SelectMany(m => m.Body.Instructions.Select(i => $"{m.FullName} {i}")).ToArray();
-    }
-
     var cache = Path.Combine(tempRoot, "release-cache");
+    byte[] original = File.ReadAllBytes(source);
     var prepared = IosNoJitPatcher.PrepareCachedAssemblies(source, cache, AppContext.BaseDirectory);
     Assert(prepared.AppliedPatches > 0 && !prepared.CacheHit, "Expected a freshly prepared release");
-    Assert(VerifierInstructions(source).SequenceEqual(VerifierInstructions(prepared.PatchedTmlPath)),
-        "Installation verifier changed during release preparation");
+    InstallVerifierTests.AssertPreservedVerifier(source, prepared.PatchedTmlPath, officialRelease: true);
+    Assert(original.SequenceEqual(File.ReadAllBytes(source)), "Preparation must preserve the official source assembly");
     var repeat = IosNoJitPatcher.PrepareCachedAssemblies(source, cache, AppContext.BaseDirectory);
     Assert(repeat.CacheHit, "Prepared release must be reused on the second launch");
-    Console.WriteLine($"[PASS] Official release prepared, verifier retained, cache reused ({prepared.AppliedPatches} patches)");
+    Console.WriteLine($"[PASS] Official release prepared, Windows profile adapted, upstream hash checks retained, cache reused ({prepared.AppliedPatches} patches)");
 }
 
 static void TestManagedHookSlotBasics()
@@ -342,14 +335,6 @@ static void TestCecilPatcherEndToEnd(string tempRoot)
         InvokeStatic(tmlAsm, "Terraria.ModLoader.Core.AssemblyManager", "ForceJITOnMethod", someMethod);
         bool forceJitVisited = (bool)tmlAsm.GetType("Terraria.ModLoader.Core.AssemblyManager")!.GetField("Visited")!.GetValue(null)!;
         Assert(forceJitVisited, "ForceJITOnMethod must keep upstream logic while omitting PrepareMethod");
-
-        // An unsupported upstream installation verifier must still reject this fixture.
-        try
-        {
-            InvokeStatic(tmlAsm, "Terraria.ModLoader.Engine.InstallVerifier", "Startup");
-            throw new Exception("Installation verifier unexpectedly accepted the fixture");
-        }
-        catch (TargetInvocationException ex) when (ex.InnerException is TypeInitializationException) { }
 
         var socialModeEnum = tmlAsm.GetType("Terraria.Social.SocialMode")!;
         InvokeStatic(tmlAsm, "Terraria.Social.SocialAPI", "Initialize", Enum.Parse(socialModeEnum, "Steam"));
@@ -785,20 +770,8 @@ static void CreateFixtureTModLoader(string outputPath)
     recalcMem.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Throw));
     uiMemBar.Methods.Add(recalcMem);
 
-    // InstallVerifier + DistributionPlatform enum (with a throwing .cctor replicating tModLoader.UnknownVerificationOS on iOS)
-    var distEnum = AddEnum(mod, "Terraria.ModLoader.Engine", "DistributionPlatform", ("Unknown", 0), ("Steam", 1), ("GoG", 2));
-    var installVerifier = AddType(mod, "Terraria.ModLoader.Engine", "InstallVerifier");
-    installVerifier.Fields.Add(new FieldDefinition("DistributionPlatform", Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, distEnum));
-    installVerifier.Fields.Add(new FieldDefinition("vanillaExePath", Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, mod.TypeSystem.String));
-    var verifierCctor = new MethodDefinition(
-        ".cctor",
-        Mono.Cecil.MethodAttributes.Private | Mono.Cecil.MethodAttributes.Static | Mono.Cecil.MethodAttributes.SpecialName | Mono.Cecil.MethodAttributes.RTSpecialName,
-        mod.TypeSystem.Void);
-    verifierCctor.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Ldstr, "tModLoader.UnknownVerificationOS"));
-    verifierCctor.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Call, fatal1));
-    verifierCctor.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Ret));
-    installVerifier.Methods.Add(verifierCctor);
-    AddThrowingStatic("Terraria.ModLoader.Engine", "InstallVerifier", "Startup");
+    // Installation verification uses a separately compiled fixture with real
+    // hash checks; a throwing placeholder cannot qualify that startup path.
 
     // SocialMode + SocialAPI.Initialize(SocialMode? mode)
     var socialEnum = AddEnum(mod, "Terraria.Social", "SocialMode", ("None", 0), ("Steam", 1), ("WeGame", 2));

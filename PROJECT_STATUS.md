@@ -2,6 +2,18 @@
 
 The target is sustained local Calamity gameplay on an iPad Air 5. No physical world session, Calamity load, save/reload or performance measurement has been recorded. Begin device testing with [the batched checklist](TEST_MATRIX.md).
 
+## Build 38 Windows installation verification follow-up
+
+[Build 38](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/48262593439) compiled successfully. Its device report confirms that the complete Windows ZIP import preserves `Terraria.exe`, validates its PE header without execution, locates Content, initializes the isolated interpreter runtime, reuses prepared assemblies, and enters tModLoader v2025.12.3.0. Startup then fails in `InstallVerifier..cctor` with `tModLoader.UnknownVerificationOS`. The older Cecil crash report attached to the diagnostic predates this launch; the current attempt returns a managed startup error.
+
+The next candidate adapts only the verifier's static platform initialization and installation detection. It selects the Windows executable names and hashes already embedded in the imported tModLoader release and resolves the executable beside the launcher's configured Content directory. It uses upstream's offline verification route, which accepts both Windows GOG and Steam executable hashes. `Startup`, `CheckGoG`, `HashMatchesFile`, `ToByteArray`, and all other verifier methods remain unchanged. Missing files and hash mismatches still stop startup; a PE header alone is not treated as successful game verification. Unrecognized verifier layouts stop preparation with an actionable compatibility error.
+
+The original executable is read as data. The upstream verifier creates its versioned backup only after a successful hash check, and subsequent launches check that backup again using the same upstream precedence. The Terraria ZIP and source tModLoader DLL are unchanged. The preparation cache version advances from v6 to v7 so Build 38's cached verifier cannot be reused. The interpreter/JIT runtime profiles, native initialization and prepared-hook implementation are unchanged.
+
+Regression coverage exercises a compiled representative verifier with real MD5 checks on synthetic files, both accepted Windows profiles, corruption and truncation rejection, missing files, explicit Content-relative lookup, repeat launches, unsupported verifier layouts, source immutability, and preparation-cache behavior. Official-release tests permit only the two intended verifier methods to change and require the original hash-checking code and Windows hashes to remain intact. The Bootstrap integration also checks that unsupported layouts cannot publish a ready cache or enter game code. Device confirmation of successful verification and the next startup stage remains required.
+
+Local validation passed with zero build warnings or errors. The full iOS No-JIT suite and real Bootstrap/native-inventory integration passed against the checksum-pinned official release with 58 patches and warm-cache reuse. The rewritten official `InstallVerifier` constructor executed successfully in an isolated load context without loading Steamworks, and the retained official hash method rejected a synthetic file against the Terraria hash. Native runtime-profile isolation tests also passed. Apple packaging and a fresh iPad launch remain separate confirmation steps.
+
 ## Build 34 interpreter runtime profile follow-up
 
 The next device report confirms progress beyond the earlier formatting site: native inventory, companion discovery, source hashing and the tModLoader assembly read completed. Preparation reached 25% and `game-prepare-tml-patch`, then signal 10 was recorded in `Mono.Collections.Generic.Collection<T>..ctor` during `MetadataReader.ReadAssemblyReferences`, reached by the first `TryGetMethod`/`ModuleDefinition.GetType`. The exact shipped Cecil MVID and method token identify the `ICollection<T>` constructor, which calls array interface Count/CopyTo and allocates a generic array. No tModLoader rewrite or game entry had completed. The report does not identify which instruction failed, and interpreter frame addresses cannot supply the missing native-image mapping.
@@ -59,13 +71,13 @@ Local .NET 10 validation passed the managed host build without warnings, synthet
 ## Verified off device
 
 - Linux and macOS ran synthetic tests against the shared converter. The Apple job also linked its arm64 iOS library and inspected the Mach-O platform, symbols and dependencies. [Linux run](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47895758216) · [Apple run](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47895757984)
-- The managed launcher prepared the official v2025.12.3.0 assembly for the 1.4.4 line. Its release test compares the original and prepared installation-verifier instructions and tests reuse of the prepared assembly. The release targets Terraria 1.4.4.9. See [version evidence](COMPATIBILITY.md).
+- The managed launcher prepares the official v2025.12.3.0 assembly for the 1.4.4 line. Its release tests compare every original and prepared installation-verifier method except the explicit iOS platform/path adaptations, retain both Windows hashes, and test reuse of the prepared assembly. The release targets Terraria 1.4.4.9. See [version evidence](COMPATIBILITY.md).
 - The importer stages selected folders or resource archives, checks 14,263 expected XNB/XACT paths and headers, and publishes a successful import with a same-volume directory swap. Both launch entry points repeat the inventory and mod-dependency checks. Actual asset contents and ownership need independent validation.
 
 ## Open gates
 
 1. Build 18 completed **Run All Tests** in No-JIT mode on the iPad Air 5. The JIT execution probe and native detour probe still need a separate fresh process with working JIT.
-2. Establish a supported installation-verification path for the owned edition. The upstream desktop verifier has no qualified iOS path. Earlier code that forced a GOG result on iOS was removed.
+2. Confirm the Windows installation-verification adaptation on the iPad using the existing complete Terraria ZIP. Build 38 reached the unsupported desktop platform check. The next candidate retains upstream executable hash verification; successful verification and progress beyond it still need a device report.
 3. Complete the Build 993 profile beyond the sound-effect importer. Compare converted resources with an owned matching desktop inventory, then exercise rendering, fonts, shaders and music.
 4. Verify vanilla world interaction and persistence before qualifying gameplay mods, Calamity or performance. [Test matrix](TEST_MATRIX.md) · [Known issues](KNOWN_ISSUES.md)
 
