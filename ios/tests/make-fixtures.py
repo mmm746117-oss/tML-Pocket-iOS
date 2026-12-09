@@ -13,6 +13,9 @@ for name, method in [("stored", zipfile.ZIP_STORED), ("deflated", zipfile.ZIP_DE
 with zipfile.ZipFile(root / "filtered.zip", "w") as archive:
     archive.writestr("game/Content/Images/Item_1.xnb", bytes.fromhex("584e427705000b00000000"))
     archive.writestr("game/Content/extra.exe", b"synthetic non-resource")
+    archive.writestr("game/Terraria.exe", b"synthetic executable bytes")
+    archive.writestr("other/Terraria.exe", b"wrong installation")
+    archive.writestr("game/helper.exe", b"unrelated executable")
 sample = (root / "stored.zip").read_bytes()
 (root / "truncated.zip").write_bytes(sample[:-12])
 (root / "checksum.zip").write_bytes(sample.replace(b"tML Pocket", b"TML Pocket"))
