@@ -217,11 +217,16 @@ final class IosLauncherState {
         if let fileText = try? String(contentsOf: runtimeLog, encoding: .utf8), !fileText.isEmpty {
             out += "\n\n--- dotnet-runtime.log (previous and current sessions) ---\n" + String(fileText.suffix(12000))
         }
-        for name in ["qualification-runtime.log", "launch-runtime.log"] {
+        for name in ["qualification-runtime.log", "launch-runtime.log", "coreclr-jit-startup.log", "coreclr-interpreter-startup.log"] {
             let path = docsDir.appendingPathComponent("Diagnostics").appendingPathComponent(name)
             if let stages = try? String(contentsOf: path, encoding: .utf8), !stages.isEmpty {
-                let limit = name == "launch-runtime.log" ? 16000 : 8000
-                out += "\n\n--- " + name + " ---\n" + String(stages.suffix(limit))
+                let limit = name == "coreclr-jit-startup.log" ? 96000 : (name == "launch-runtime.log" ? 16000 : 8000)
+                out += "\n\n--- " + name + " ---\n"
+                if name == "coreclr-jit-startup.log", stages.count > limit {
+                    out += String(stages.prefix(8000)) + "\n[Middle of image list omitted]\n" + String(stages.suffix(limit - 8000))
+                } else {
+                    out += String(stages.suffix(limit))
+                }
             }
         }
         out += "\n\n--- Latest available CoreCLR crash report ---\n"

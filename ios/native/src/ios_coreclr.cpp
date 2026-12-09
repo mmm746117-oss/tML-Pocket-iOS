@@ -4,6 +4,14 @@
 #include <SDL3/SDL_main.h>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <thread>
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <mach/mach.h>
+#include <mach/arm/thread_status.h>
+#include <mach-o/dyld.h>
+#endif
 #include <cstdint>
 #include <ctime>
 #include <fcntl.h>
@@ -14,6 +22,7 @@
 #include <dlfcn.h>
 #include <filesystem>
 #include <mutex>
+#include <memory>
 #include <pthread.h>
 #include <string>
 #include <unordered_set>
@@ -63,6 +72,7 @@ std::mutex g_runtime_run;
 std::atomic<int> g_initialized_mode{-1};
 bool g_initialization_attempted = false;
 std::string g_checkpoint_path;
+std::string g_startup_trace_path;
 std::string g_last_error;
 std::string g_bcl_dir;
 TmlHostRuntimeContract g_host_contract{};
@@ -99,12 +109,131 @@ void begin_checkpoints(const char* docs_dir, const char* name, bool reset) {
     if (reset) fs::remove(path, ec);
     std::lock_guard lock(g_mutex);
     g_checkpoint_path = path.string();
+    // A later game/preparation checkpoint must not redirect an active trace.
+    // Select its file only when a new cold startup actually begins.
 }
+
+// Keep the latest cold attempt in its own file. Do not send callbacks from
+// inside CoreCLR's runtime contract or from its watchdog thread.
+void startup_trace(const char* message, bool durable = true) {
+    std::string path;
+    {
+        std::lock_guard lock(g_mutex);
+        path = g_startup_trace_path;
+    }
+    if (path.empty() || !message) return;
+    std::string line = std::to_string(static_cast<long long>(std::time(nullptr))) + " ";
+    for (const char* p = message; *p && line.size() < 4096; ++p) {
+        line += (*p == '\n' || *p == '\r') ? ' ' : *p;
+    }
+    line += '\n';
+    int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (fd < 0) return;
+    write(fd, line.data(), line.size());
+    if (durable) fsync(fd);
+    close(fd);
+}
+
+void begin_startup_trace(int interp_mode) {
+    std::string path;
+    {
+        std::lock_guard lock(g_mutex);
+        if (g_checkpoint_path.empty()) {
+            g_startup_trace_path.clear();
+            return;
+        }
+        g_startup_trace_path = (fs::path(g_checkpoint_path).parent_path() /
+            (interp_mode == 0 ? "coreclr-jit-startup.log" : "coreclr-interpreter-startup.log")).string();
+        path = g_startup_trace_path;
+    }
+    if (!path.empty()) {
+        int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd >= 0) { fsync(fd); close(fd); }
+    }
+}
+
+#if defined(__APPLE__) && defined(__aarch64__)
+// Sample the initializing thread without suspending it, calling into UIKit,
+// resolving symbols under the dyld lock, or trying to recover in-process.
+// Image bases are recorded before initialization to support offline symbolication.
+class StartupWatchdog {
+public:
+    StartupWatchdog() {
+        thread_ = mach_thread_self();
+        try {
+            worker_ = std::thread([this] {
+                const auto start = std::chrono::steady_clock::now();
+                std::unique_lock<std::mutex> lock(mutex_);
+                for (int seconds : {2, 5, 10, 20, 40, 80}) {
+                    if (condition_.wait_until(lock, start + std::chrono::seconds(seconds),
+                            [this] { return finished_; })) return;
+                    arm_thread_state64_t state{};
+                    mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+                    kern_return_t result = thread_get_state(thread_, ARM_THREAD_STATE64,
+                        reinterpret_cast<thread_state_t>(&state), &count);
+                    char row[256];
+                    if (result == KERN_SUCCESS) {
+                        std::snprintf(row, sizeof(row),
+                            "init-still-running elapsed=%ds pc=0x%llx lr=0x%llx sp=0x%llx available=%llu",
+                            seconds,
+                            static_cast<unsigned long long>(arm_thread_state64_get_pc(state)),
+                            static_cast<unsigned long long>(arm_thread_state64_get_lr(state)),
+                            static_cast<unsigned long long>(arm_thread_state64_get_sp(state)),
+                            static_cast<unsigned long long>(tml_ios_available_memory_bytes()));
+                    } else {
+                        std::snprintf(row, sizeof(row), "init-still-running elapsed=%ds thread_get_state=%d",
+                            seconds, static_cast<int>(result));
+                    }
+                    lock.unlock();
+                    startup_trace(row);
+                    lock.lock();
+                }
+            });
+        } catch (...) {
+            startup_trace("watchdog-thread-unavailable");
+        }
+    }
+    ~StartupWatchdog() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            finished_ = true;
+        }
+        condition_.notify_all();
+        if (worker_.joinable()) worker_.join();
+        mach_port_deallocate(mach_task_self(), thread_);
+    }
+private:
+    thread_t thread_ = MACH_PORT_NULL;
+    std::mutex mutex_;
+    std::condition_variable condition_;
+    bool finished_ = false;
+    std::thread worker_;
+};
+
+void trace_loaded_images() {
+    const uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; ++i) {
+        const char* name = _dyld_get_image_name(i);
+        if (!name) continue;
+        const char* base = std::strrchr(name, '/');
+        base = base ? base + 1 : name;
+        // Record basenames only. No app data or user paths are collected.
+        char row[256];
+        std::snprintf(row, sizeof(row), "image base=%p %s",
+            static_cast<const void*>(_dyld_get_image_header(i)), base);
+        startup_trace(row, false);
+    }
+    // Flush the complete map once rather than synchronously writing every image.
+    startup_trace("image-list-end");
+}
+#else
+void trace_loaded_images() {}
+#endif
 
 void coreclr_error_writer(const char* message) {
     if (message && *message) {
         checkpoint("coreclr-error-writer");
-        tml_pocket_managed_log(6, (std::string("[CoreCLR] ") + message).c_str());
+        startup_trace((std::string("coreclr-error ") + message).c_str());
     }
 }
 
@@ -117,19 +246,19 @@ size_t host_get_runtime_property(
         return static_cast<size_t>(-1);
     }
     if (std::strcmp(key, "SYSTEM_CORELIB_DIRECTORY") != 0) {
-        tml_pocket_managed_log(4, (std::string("[iOS CoreCLR] Contract queried unknown key: ") + key).c_str());
+        startup_trace((std::string("contract-unknown-key ") + key).c_str());
         return static_cast<size_t>(-1);
     }
     const auto* dir = static_cast<const std::string*>(contract_context);
     if (value_buffer == nullptr) {
         checkpoint("corelib-directory-size-query");
-        tml_pocket_managed_log(4, (std::string("[iOS CoreCLR] Contract queried SYSTEM_CORELIB_DIRECTORY -> ") + *dir).c_str());
+        startup_trace("contract-corelib-directory-size-query");
     }
     size_t needed = dir->size() + 1;
     if (value_buffer != nullptr && value_buffer_size >= needed) {
         std::memcpy(value_buffer, dir->c_str(), needed);
         checkpoint("corelib-directory-returned");
-        tml_pocket_managed_log(4, (std::string("[iOS CoreCLR] Contract returned SYSTEM_CORELIB_DIRECTORY -> ") + *dir).c_str());
+        startup_trace("contract-corelib-directory-returned");
     }
     return needed;
 }
@@ -141,6 +270,7 @@ void set_error(std::string msg) {
     }
     // UI/log callbacks may read the error or record another checkpoint.
     if (!msg.empty()) {
+        startup_trace((std::string("host-error ") + msg).c_str());
         tml_pocket_managed_log(6, msg.c_str());
     }
 }
@@ -267,6 +397,8 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
         return false;
     }
 
+    begin_startup_trace(interp_mode);
+    startup_trace(interp_mode == 0 ? "cold-start profile=jit" : "cold-start profile=interpreter");
     const RuntimeLayout runtime = select_runtime_layout(app_bundle_dir, interp_mode);
     std::string frameworks_dir = app_bundle_dir + "/Frameworks";
     const std::string& bcl_dir = runtime.bcl_directory;
@@ -405,7 +537,20 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
                                ", err_writer=" + std::to_string(set_err_writer ? 1 : 0) + ")").c_str());
 
     checkpoint("coreclr-initialize-main");
-    int hr = init_fn(
+    const char* wx = getenv("DOTNET_EnableWriteXorExecute");
+    const char* gc = getenv("DOTNET_GCConserveMemory");
+    startup_trace((std::string("initialize-enter debugged=") + std::to_string(tml_ios_is_jit_enabled()) +
+        " interp=" + std::to_string(interp_mode) + " wx=" + (wx ? wx : "?") +
+        " gc=" + (gc ? gc : "?") + " corelib=" + (corelib_exists ? "present" : "missing")).c_str());
+    if (interp_mode == 0) trace_loaded_images();
+    int hr;
+    {
+#if defined(__APPLE__) && defined(__aarch64__)
+        // Only the experimental JIT profile needs background PC/LR sampling.
+        std::unique_ptr<StartupWatchdog> watchdog;
+        if (interp_mode == 0) watchdog = std::make_unique<StartupWatchdog>();
+#endif
+        hr = init_fn(
         host_dll.c_str(),
         "tMLPocket",
         static_cast<int>(sizeof(prop_keys) / sizeof(prop_keys[0])),
@@ -413,11 +558,13 @@ bool ensure_coreclr_initialized(const std::string& app_bundle_dir, int interp_mo
         prop_vals,
         &g_host_handle,
         &g_domain_id);
+    }
 
     char result[96];
     std::snprintf(result, sizeof(result), "coreclr-initialize-return hr=0x%08X host=%d",
         static_cast<unsigned>(hr), g_host_handle != nullptr ? 1 : 0);
     checkpoint(result);
+    startup_trace(result);
     if (hr < 0 || g_host_handle == nullptr) {
         char buf[128];
         std::snprintf(buf, sizeof(buf), "coreclr_initialize failed with HRESULT 0x%08X", static_cast<unsigned>(hr));

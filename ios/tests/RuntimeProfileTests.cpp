@@ -148,13 +148,48 @@ int main() {
 
         verify_touch_routing(bundle, root);
 
+        begin_checkpoints(root, "profile-test.log", true);
+        begin_startup_trace(0);
+        startup_trace("first attempt");
+        begin_startup_trace(0);
+        coreclr_error_writer("synthetic failure\nsecond line");
+        {
+            std::ifstream stream(fs::path(root) / "Diagnostics/coreclr-jit-startup.log");
+            const std::string trace((std::istreambuf_iterator<char>(stream)), {});
+            require(trace.find("first attempt") == std::string::npos,
+                "A new cold attempt retained the previous startup trace");
+            require(trace.find("coreclr-error synthetic failure second line") != std::string::npos,
+                "Native error details were not persisted or escaped");
+        }
+
         verify_profile(bundle, 3, bundle + "/Frameworks/Interpreter", bundle + "/runtime/interpreter/bcl");
         verify_profile(bundle, 0, bundle + "/Frameworks", bundle + "/runtime/bcl");
+        {
+            std::ifstream stream(fs::path(root) / "Diagnostics/coreclr-jit-startup.log");
+            const std::string trace((std::istreambuf_iterator<char>(stream)), {});
+            require(trace.find("cold-start profile=jit") != std::string::npos &&
+                trace.find("initialize-enter debugged=1 interp=0") != std::string::npos &&
+                trace.find("coreclr-initialize-return hr=0x00000000 host=1") != std::string::npos &&
+                trace.find("contract-corelib-directory-returned") != std::string::npos,
+                "JIT cold startup and host contract checkpoints were not persisted");
+            require(trace.find("cold-start profile=interpreter") == std::string::npos,
+                "Latest cold startup trace was not isolated from previous profile");
+        }
         debugged = 0;
         require(resolve_effective_interp_mode(bundle, 0) == 3, "A non-debugged process did not select the interpreter");
         verify_profile(bundle, resolve_effective_interp_mode(bundle, 0),
             bundle + "/Frameworks/Interpreter", bundle + "/runtime/interpreter/bcl");
         debugged = 1;
+        {
+            std::ifstream jit(fs::path(root) / "Diagnostics/coreclr-jit-startup.log");
+            std::ifstream interpreter(fs::path(root) / "Diagnostics/coreclr-interpreter-startup.log");
+            const std::string jitTrace((std::istreambuf_iterator<char>(jit)), {});
+            const std::string interpTrace((std::istreambuf_iterator<char>(interpreter)), {});
+            require(jitTrace.find("cold-start profile=jit") != std::string::npos &&
+                jitTrace.find("initialize-enter debugged=1 interp=0") != std::string::npos &&
+                interpTrace.find("cold-start profile=interpreter") != std::string::npos,
+                "A successful interpreter launch erased the separate JIT startup trace");
+        }
 
         fresh_process();
         failingLoad = bundle + "/Frameworks/Interpreter/libSystem.Native.dylib";
