@@ -45,6 +45,9 @@ struct ContentPreflightTests {
         try ZipExtractor.extract(zipURL: fixtures.appendingPathComponent("filtered.zip"), to: filtered, mode: .terrariaContent)
         let content = filtered.appendingPathComponent("Content")
         precondition(!fm.fileExists(atPath: content.appendingPathComponent("extra.exe").path))
+        let preserved = try Data(contentsOf: filtered.appendingPathComponent("Terraria.exe"))
+        precondition(preserved == Data("synthetic executable bytes".utf8))
+        precondition(!fm.fileExists(atPath: filtered.appendingPathComponent("helper.exe").path))
         try ContentInventory.validate(at: content, paths: ["Images/Item_1.xnb"])
         do {
             try ContentInventory.validate(at: content, paths: ContentInventory.anchors)
