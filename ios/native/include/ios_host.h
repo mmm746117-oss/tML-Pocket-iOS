@@ -58,6 +58,16 @@ void tml_ios_runtime_checkpoint(const char* stage);
 int tml_ios_prepare_runtime(
     const char* app_bundle_dir, const char* docs_dir, const char* cache_dir, int interp_mode, int qualification);
 
+// After cold startup, prepare managed game assemblies on a worker without entering SDL.
+// The following launch consumes this preparation once on the UIKit thread.
+int tml_ios_prepare_game(
+    const char* app_bundle_dir,
+    const char* docs_dir,
+    const char* cache_dir,
+    const char* tml_assembly_path,
+    const char* terraria_content_dir,
+    int interp_mode);
+
 int tml_ios_launch_game(
     const char* app_bundle_dir,
     const char* docs_dir,
@@ -67,6 +77,7 @@ int tml_ios_launch_game(
     int interp_mode);
 
 const char* tml_ios_last_error(void);
+void tml_ios_set_launch_error(const char* message);
 
 // Managed log sink (called by MobileLauncher.Host).
 void tml_pocket_managed_log(int priority, const char* message);

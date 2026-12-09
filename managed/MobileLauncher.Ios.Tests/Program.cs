@@ -13,6 +13,7 @@ try
 {
     TestManagedHookSlotBasics();
     TestCecilPatcherEndToEnd(tempRoot);
+    TestPreparationFailureRecovery(tempRoot);
     if (args.Length != 0)
     {
         if (args.Length != 2 || args[0] != "--release-assembly")
@@ -126,18 +127,46 @@ static void TestCecilPatcherEndToEnd(string tempRoot)
 
     string[] preparedHooks = new[] { "Terraria.Main::SampleHookable(System.Int32)" };
 
-    // First patch -> cache miss.
-    var first = IosNoJitPatcher.PrepareCachedAssemblies(tmlSource, cacheRoot, gameDir, preparedHooks);
+    // First patch -> cache miss. Progress describes the actual operation about to run.
+    var progress = new List<(string Stage, string Detail, int Percent)>();
+    var first = IosNoJitPatcher.PrepareCachedAssemblies(tmlSource, cacheRoot, gameDir, preparedHooks,
+        (stage, detail, percent) => progress.Add((stage, detail, percent)));
     Assert(!first.CacheHit, "First PrepareCachedAssemblies should be a cache miss");
     Assert(first.AppliedPatches >= 15, $"Expected >=15 applied patches, got {first.AppliedPatches}");
     Assert(File.Exists(first.PatchedTmlPath), "Patched tModLoader.dll must exist");
     Assert(File.Exists(Path.Combine(first.CacheDirectory, "ReLogic.dll")), "Patched ReLogic.dll must exist");
     Assert(File.Exists(Path.Combine(first.CacheDirectory, "MonoMod.RuntimeDetour.dll")), "Patched MonoMod.RuntimeDetour.dll must exist");
+    string[] requiredStages = ["companions-relogic", "companions-detour", "hash-start", "hash-tml", "hash-relogic", "hash-detour",
+        "cache-check", "tml-resolver", "tml-read", "tml-patch", "tml-write", "relogic-resolver", "relogic-read",
+        "relogic-patch", "relogic-write", "detour-resolver", "detour-read", "detour-patch", "detour-write", "cache-publish", "complete"];
+    int lastStage = -1;
+    foreach (string stage in requiredStages)
+    {
+        int current = progress.FindIndex(p => p.Stage == stage);
+        Assert(current > lastStage, $"Missing or out-of-order preparation progress: {stage}");
+        lastStage = current;
+    }
+    Assert(progress.All(p => !string.IsNullOrWhiteSpace(p.Detail) && p.Percent is >= 0 and <= 100),
+        "Preparation progress must have a user message and a bounded percentage");
+    Assert(progress.Zip(progress.Skip(1)).All(pair => pair.First.Percent <= pair.Second.Percent),
+        "Preparation progress must not move backwards");
 
-    // Second patch -> instant cache hit.
-    var second = IosNoJitPatcher.PrepareCachedAssemblies(tmlSource, cacheRoot, gameDir, preparedHooks);
+    // Repeat preparation validates the source hashes, then skips all assembly rewriting.
+    progress.Clear();
+    var second = IosNoJitPatcher.PrepareCachedAssemblies(tmlSource, cacheRoot, gameDir, preparedHooks,
+        (stage, detail, percent) => progress.Add((stage, detail, percent)));
     Assert(second.CacheHit, "Second PrepareCachedAssemblies must be a cache hit");
     Assert(second.PatchedTmlPath == first.PatchedTmlPath, "Cache hit path must match");
+    Assert(progress[^1].Stage == "cache-hit" && progress[^1].Percent == 100,
+        "Cache reuse must report completion");
+    Assert(!progress.Any(p => p.Stage.EndsWith("-patch") || p.Stage.EndsWith("-write")),
+        "A cache hit must skip assembly patching and writing");
+
+    // A ready marker alone cannot make a cache with a missing companion usable.
+    File.Delete(Path.Combine(first.CacheDirectory, "ReLogic.dll"));
+    var repaired = IosNoJitPatcher.PrepareCachedAssemblies(tmlSource, cacheRoot, gameDir, preparedHooks);
+    Assert(!repaired.CacheHit && File.Exists(Path.Combine(repaired.CacheDirectory, "ReLogic.dll")),
+        "A missing required companion must trigger preparation again");
 
     // Configure bridge and execute every rewritten method in a collectible ALC.
     string? openedUrl = null;
@@ -342,6 +371,64 @@ static void TestCecilPatcherEndToEnd(string tempRoot)
     {
         alc.Unload();
     }
+}
+
+static void TestPreparationFailureRecovery(string tempRoot)
+{
+    string gameDir = Path.Combine(tempRoot, "preparation-recovery-game");
+    Directory.CreateDirectory(gameDir);
+    string source = Path.Combine(gameDir, "tModLoader.dll");
+    CreateFixtureTModLoader(source);
+    CreateFixtureReLogic(Path.Combine(gameDir, "ReLogic.dll"));
+    CreateFixtureRuntimeDetour(Path.Combine(gameDir, "MonoMod.RuntimeDetour.dll"));
+
+    foreach (string cancelStage in new[] { "tml-write", "cache-publish" })
+    {
+        string cacheRoot = Path.Combine(tempRoot, "cancelled-" + cancelStage);
+        var previous = IosNoJitPatcher.PrepareCachedAssemblies(source, cacheRoot, gameDir);
+        string[] newHooks = ["Terraria.Main::SampleHookable(System.Int32)"];
+        var cancellation = new OperationCanceledException("Synthetic preparation cancellation");
+        bool propagated = false;
+        try
+        {
+            IosNoJitPatcher.PrepareCachedAssemblies(source, cacheRoot, gameDir, newHooks, (stage, _, _) =>
+            {
+                if (stage == cancelStage) throw cancellation;
+            });
+        }
+        catch (OperationCanceledException exception) when (ReferenceEquals(exception, cancellation))
+        {
+            propagated = true;
+        }
+        Assert(propagated, $"Preparation must propagate progress callback cancellation at {cancelStage}");
+        string noJitRoot = Path.Combine(cacheRoot, "ios-nojit");
+        Assert(Directory.EnumerateFileSystemEntries(noJitRoot).SequenceEqual(new[] { previous.CacheDirectory }),
+            "Interrupted preparation must preserve the previous cache and remove its own staging directory");
+        Assert(IosNoJitPatcher.PrepareCachedAssemblies(source, cacheRoot, gameDir).CacheHit,
+            "The previous complete cache must remain reusable after cancellation");
+        var retry = IosNoJitPatcher.PrepareCachedAssemblies(source, cacheRoot, gameDir, newHooks);
+        Assert(!retry.CacheHit && File.Exists(Path.Combine(retry.CacheDirectory, ".ready")),
+            "A fresh preparation must succeed after cancellation");
+    }
+
+    string invalidGame = Path.Combine(tempRoot, "invalid-preparation-game");
+    Directory.CreateDirectory(invalidGame);
+    string invalidSource = Path.Combine(invalidGame, "tModLoader.dll");
+    File.WriteAllText(invalidSource, "This is not a managed assembly.");
+    string invalidCache = Path.Combine(tempRoot, "invalid-preparation-cache");
+    bool failed = false;
+    try
+    {
+        IosNoJitPatcher.PrepareCachedAssemblies(invalidSource, invalidCache, gameDir);
+    }
+    catch (BadImageFormatException)
+    {
+        failed = true;
+    }
+    Assert(failed, "An invalid assembly must fail preparation");
+    Assert(!Directory.EnumerateFileSystemEntries(Path.Combine(invalidCache, "ios-nojit")).Any(),
+        "An assembly read failure must not publish a cache or leave staging files");
+    Console.WriteLine("[PASS] TestPreparationFailureRecovery");
 }
 
 static void VerifyDetourCtorSuppressesFinalizer(Assembly detourAsm, string typeName)

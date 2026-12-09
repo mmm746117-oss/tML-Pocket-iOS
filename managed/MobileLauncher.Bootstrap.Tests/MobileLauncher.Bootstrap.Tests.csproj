@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>MobileLauncher.Bootstrap.Tests</AssemblyName>
+    <RootNamespace>MobileLauncher.Bootstrap.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Exercise resolver behavior without requiring native or MonoMod dependencies. -->
+    <Compile Include="../MobileLauncher.Bootstrap/Runtime/GameAssemblyResolver.cs" Link="GameAssemblyResolver.cs" />
+  </ItemGroup>
+</Project>

@@ -16,9 +16,12 @@ var qualificationPhase = isIos
     ? Array.Find(args, arg => arg is "--ios-selftest" or "--ios-selftest-graphics" or "--ios-selftest-hooks")
     : null;
 var isSelfTest = qualificationPhase is not null;
+var isGamePreparation = isIos && args.Length > 0 && args[0] == "--ios-prepare-game";
 
 [DllImport("main", EntryPoint = "tml_ios_runtime_checkpoint")]
 static extern void IosCheckpoint([MarshalAs(UnmanagedType.LPUTF8Str)] string stage);
+[DllImport("main", EntryPoint = "tml_ios_set_launch_error")]
+static extern void IosSetLaunchError([MarshalAs(UnmanagedType.LPUTF8Str)] string message);
 bool IsNoJitMode()
 {
     if (!isIos) return false;
@@ -104,6 +107,11 @@ int RunHost()
     }
     catch (Exception exception)
     {
+        if (isIos && !isSelfTest)
+        {
+            PreparedIosGameSession.Discard();
+            IosSetLaunchError("iOS runtime setup failed: " + exception.GetBaseException().Message);
+        }
         Console.Error.WriteLine($"iOS platform setup / self-test failed: {exception}");
         return 1;
     }
@@ -119,7 +127,7 @@ int RunHost()
         var gameArgs = args;
         if (isIos)
         {
-            if (args.Length < 3 || args[0] != "--ios-game")
+            if (args.Length < 3 || (args[0] != "--ios-game" && args[0] != "--ios-prepare-game"))
             {
                 throw new InvalidOperationException("The iOS launcher did not pass the selected game paths.");
             }
@@ -146,6 +154,13 @@ int RunHost()
             Environment.SetEnvironmentVariable("TML_ANDROID_CONTENT", contentRoot);
             Environment.SetEnvironmentVariable("TML_ANDROID_TERRARIA_ROOT", Directory.GetParent(contentRoot)?.FullName);
             IosCheckpoint("game-paths-validated");
+            if (isGamePreparation)
+            {
+                IosCheckpoint("game-preparation-worker");
+                PreparedIosGameSession.Prepare(assemblyPath, contentRoot, bridge, IsNoJitMode(), UseIosCecilPatcher());
+                IosCheckpoint("game-preparation-stored");
+                return 0;
+            }
         }
         else
         {
@@ -159,11 +174,20 @@ int RunHost()
             bridge.SetStartupStatus("正在进入游戏", "正在加载 tModLoader (RyuJIT)，等待游戏画面…", -1);
         }
         if (isIos) IosCheckpoint("game-bootstrap");
-        return new MobileLauncher.Bootstrap.GameBootstrap(bridge).LaunchManagedGame(assemblyPath, gameArgs);
+        var bootstrap = isIos
+            ? PreparedIosGameSession.Take(assemblyPath, contentRoot, bridge, IsNoJitMode(), UseIosCecilPatcher())
+            : new MobileLauncher.Bootstrap.GameBootstrap(bridge);
+        return bootstrap.LaunchManagedGame(assemblyPath, gameArgs);
     }
     catch (Exception exception)
     {
-        if (isIos) IosCheckpoint("game-startup-exception");
+        if (isIos)
+        {
+            PreparedIosGameSession.Discard();
+            IosCheckpoint(isGamePreparation ? "game-preparation-exception" : "game-startup-exception");
+            IosSetLaunchError((isGamePreparation ? "tModLoader preparation failed: " : "tModLoader startup failed: ") +
+                exception.GetBaseException().Message);
+        }
         Console.Error.WriteLine($"Imported tModLoader startup failed: {exception}");
         if (!isIos) bridge.SetStartupStatus("Startup failed", exception.ToString(), 0);
         return 1;

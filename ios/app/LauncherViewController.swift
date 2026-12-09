@@ -291,7 +291,17 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
             jitBadge.textColor = .systemOrange
         }
 
-        modeControl.isEnabled = !coreClrReady && !busy
+        let operationBusy = busy || sharedState.busy
+        modeControl.isEnabled = !coreClrReady && !operationBusy
+        perfControl.isEnabled = !operationBusy
+        scaleControl.isEnabled = !operationBusy
+        importTmlButton.isEnabled = !operationBusy
+        importContentButton.isEnabled = !operationBusy
+        importModsButton.isEnabled = !operationBusy
+        selfTestButton.isEnabled = !operationBusy
+        navigationItem.leftBarButtonItem?.isEnabled = !operationBusy
+        isModalInPresentation = operationBusy
+        navigationController?.isModalInPresentation = operationBusy
         runtimeLockHint.isHidden = !coreClrReady
         runtimeLockHint.text = "CoreCLR is already initialized for this session; restart app to change runtime mode."
 
@@ -325,7 +335,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         filesStatusLabel.text = "tModLoader: \(tmlState)\nTerraria Content: \(contentState)\nMods: \(modCount) .tmod file(s) in userdata/Mods"
         if let issue = versionIssue { filesStatusLabel.text?.append("\n\n" + issue) }
 
-        launchButton.isEnabled = !busy && tmlDll != nil && contentDir != nil && versionIssue == nil
+        launchButton.isEnabled = !operationBusy && tmlDll != nil && contentDir != nil && versionIssue == nil
         launchButton.alpha = launchButton.isEnabled ? 1.0 : 0.45
     }
 
@@ -338,6 +348,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     @objc private func dismissSheet() {
+        guard !busy, !sharedState.busy else { return }
         _ = applyRuntimeToggles()
         dismiss(animated: true) { [weak self] in
             self?.onDismiss?()
@@ -424,6 +435,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         appendLog("[Launcher] Running complete system test...")
         sharedState.busy = true
         isModalInPresentation = true
+        refreshDiagnostics()
         SystemQualification.run(state: sharedState, mode: interpMode, progress: { [weak self] phase in
             self?.appendLog("[Test] " + phase)
         }) { [weak self, state = sharedState] result in
@@ -454,12 +466,11 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         }
         busy = true
         sharedState.busy = true
-        selfTestButton.isEnabled = false
-        launchButton.isEnabled = false
+        refreshDiagnostics()
 
         updateStartupOverlay(title: "Checking resources", detail: ContentInventory.profile, progress: -1)
-        ContentInventory.beforeLaunch(contentDir, checkMods: sharedState.checkEnabledModDependencies) { [weak self] error in
-            guard let self = self else { return }
+        ContentInventory.beforeLaunch(contentDir, checkMods: sharedState.checkEnabledModDependencies) { [weak self, state = sharedState] error in
+            guard let self = self else { state.busy = false; return }
             if let error = error {
                 self.hideStartupOverlay()
                 self.appendLog(error.localizedDescription)
@@ -482,7 +493,10 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         updateStartupOverlay(title: "Launching tModLoader", detail: "Initializing CoreCLR…", progress: -1)
         appendLog("[Launcher] Launching \(tmlDll.path) with Content=\(contentDir.path)")
 
-        sharedState.prepareRuntime(mode: interpMode) { [weak self, state = sharedState] failure in
+        sharedState.prepareGame(assembly: tmlDll, content: contentDir, mode: interpMode,
+            progress: { [weak self] title, detail, percent in
+                self?.updateStartupOverlay(title: title, detail: detail, progress: percent)
+            }) { [weak self, state = sharedState] failure in
             guard let self = self else { state.busy = false; return }
             if let failure = failure {
                 self.hideStartupOverlay()
@@ -493,7 +507,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
                 self.refreshDiagnostics()
                 return
             }
-            self.updateStartupOverlay(title: "Launching tModLoader", detail: "Loading game assemblies and graphics…", progress: -1)
             tml_pocket_bridge_set_orientation(1)
             let rc = tml_ios_launch_game(
                 bundlePath,

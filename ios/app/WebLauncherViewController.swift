@@ -284,6 +284,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
     }
 
     @objc private func openNativeTools() {
+        guard !launching, !state.busy else { return }
         let vc = LauncherViewController()
         vc.onDismiss = { [weak self] in
             gActiveWebLauncher = self
@@ -378,6 +379,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             replyOk(id, data: ["dark": dark])
 
         case "settings.save":
+            guard !state.busy else { replyErr(id, message: "Wait for the current operation to finish."); return }
             if let prefs = params["preferences"] as? [String: Any] {
                 state.updatePreferences(prefs)
             }
@@ -409,6 +411,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             }
 
         case "mods.enable":
+            guard !state.busy else { replyErr(id, message: "Wait for the current operation to finish."); return }
             let ids = (params["ids"] as? [String]) ?? []
             let enabled = (params["enabled"] as? Bool) ?? true
             do {
@@ -419,6 +422,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             }
 
         case "mods.delete":
+            guard !state.busy else { replyErr(id, message: "Wait for the current operation to finish."); return }
             let modId = (params["id"] as? String) ?? ""
             do {
                 try state.deleteMod(id: modId)
@@ -746,8 +750,8 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         launching = true
         state.busy = true
         updateStartupOverlay(title: "Checking resources", detail: ContentInventory.profile, progress: -1)
-        ContentInventory.beforeLaunch(contentDir, checkMods: state.checkEnabledModDependencies) { [weak self] error in
-            guard let self = self else { return }
+        ContentInventory.beforeLaunch(contentDir, checkMods: state.checkEnabledModDependencies) { [weak self, state] error in
+            guard let self = self else { state.busy = false; return }
             if let error = error {
                 self.launching = false
                 self.state.busy = false
@@ -769,13 +773,15 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         updateStartupOverlay(title: "Launching tModLoader", detail: "Initializing CoreCLR…", progress: -1)
         state.appendLog("[WebLauncher] Launching \(tmlDll.path) with Content=\(contentDir.path)")
 
-        state.prepareRuntime(mode: interpMode) { [weak self, state] failure in
+        state.prepareGame(assembly: tmlDll, content: contentDir, mode: interpMode,
+            progress: { [weak self] title, detail, percent in
+                self?.updateStartupOverlay(title: title, detail: detail, progress: percent)
+            }) { [weak self, state] failure in
             guard let self = self else { state.busy = false; return }
             if let failure = failure {
                 self.finishGameLaunch(rc: -1, error: failure)
                 return
             }
-            self.updateStartupOverlay(title: "Launching tModLoader", detail: "Loading game assemblies and graphics…", progress: -1)
             tml_pocket_bridge_set_orientation(1)
             let rc = tml_ios_launch_game(
                 bundlePath,

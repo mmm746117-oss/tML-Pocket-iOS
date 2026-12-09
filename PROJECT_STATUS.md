@@ -2,6 +2,16 @@
 
 The target is sustained local Calamity gameplay on an iPad Air 5. No physical world session, Calamity load, save/reload or performance measurement has been recorded. Begin device testing with [the batched checklist](TEST_MATRIX.md).
 
+## Build 30 launch preparation follow-up
+
+The submitted iPadOS 26.6 launch log records successful CoreCLR initialization (`hr=0x00000000`, `host=1`), managed entry, and validation of the selected game paths. Its last checkpoint is `game-prepare-cecil`. The screenshot still says “Initializing CoreCLR” because the launch callback immediately entered synchronous assembly preparation on UIKit before the changed label could repaint. The log alone does not establish how long preparation ran or which Cecil operation stopped making progress. Older missing-package exceptions belong to earlier sessions.
+
+The next candidate separates cold runtime initialization, game preparation, and game entry. Cold CoreCLR stays on UIKit. A dedicated worker with an 8 MiB native stack performs companion discovery, hashing, Cecil reads/patches/writes, and cache publication. It reports each phase to the visible overlay and durable launch log. The following UIKit invocation consumes the matching prepared session once without repeating preparation; graphics and game entry stay on UIKit. Errors reach the launcher with the underlying managed message. Runtime settings and package operations remain locked through the handoff.
+
+Dependency resolution now checks exact direct candidates first and inspects PE metadata only for requested candidates. It no longer loads every DLL while building the library index. Exact-version and patched-library preference remain covered by regression tests. Cecil explicitly searches the runtime BCL directory, and a cache with a missing expected companion is rebuilt.
+
+Local .NET 10 validation passed the managed host build without warnings, synthetic hook/patch/cache failure-recovery tests, five resolver regression groups, and the one-use preparation handoff tests. A native harness exercising the production host passed worker/main-thread restrictions, argument forwarding, runtime exclusion, execution-mode matching, managed failure reporting, and reentrant error callbacks. The checksum-verified official v2025.12.3.0 package prepared successfully with 56 patches; its installation-verifier instructions were unchanged and the second preparation reused the cache. Apple compilation, final IPA verification, and a device launch are separate gates. A device launch must confirm that the worker completes and reaches `game-invoke-entry`; no world or Calamity compatibility result is implied.
+
 ## Verified off device
 
 - Linux and macOS ran synthetic tests against the shared converter. The Apple job also linked its arm64 iOS library and inspected the Mach-O platform, symbols and dependencies. [Linux run](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47895758216) · [Apple run](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/47895757984)

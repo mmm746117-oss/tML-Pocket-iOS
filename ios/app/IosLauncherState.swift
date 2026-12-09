@@ -99,6 +99,50 @@ final class IosLauncherState {
         }
     }
 
+    func prepareGame(assembly: URL, content: URL, mode: Int32,
+                     progress: @escaping (String, String, Int) -> Void,
+                     completion: @escaping (String?) -> Void) {
+        prepareRuntime(mode: mode) { failure in
+            if let failure = failure {
+                completion(failure)
+                return
+            }
+            progress("Preparing tModLoader", "Checking prepared game assemblies…", -1)
+            let bundlePath = Bundle.main.bundlePath
+            let docsPath = self.docsDir.path
+            let cachePath = self.cacheDir.path
+            let preparationThread = Thread {
+                autoreleasepool {
+                    // CoreCLR is already initialized. Only filesystem/managed preparation
+                    // runs here; SDL registration and the game entry point remain on UIKit.
+                    let rc = tml_ios_prepare_game(bundlePath, docsPath, cachePath,
+                                                  assembly.path, content.path, mode)
+                    let error = String(cString: tml_ios_last_error())
+                    let failure = rc == 0 ? nil : error.isEmpty
+                        ? "Game assembly preparation failed (\(rc)). See Diagnostics."
+                        : error
+                    DispatchQueue.main.async {
+                        if let failure = failure {
+                            completion(failure)
+                            return
+                        }
+                        progress("Launching tModLoader", "Starting game graphics…", -1)
+                        // Let UIKit paint the final preparation state before game entry.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                            completion(nil)
+                        }
+                    }
+                }
+            }
+            // This thread enters CoreCLR from native code; the runtime's default
+            // managed-thread stack setting cannot enlarge a preexisting GCD stack.
+            preparationThread.name = "tML game preparation"
+            preparationThread.qualityOfService = .userInitiated
+            preparationThread.stackSize = 8 * 1024 * 1024
+            preparationThread.start()
+        }
+    }
+
     // MARK: - Logging
 
     func appendLog(_ line: String) {
@@ -162,7 +206,8 @@ final class IosLauncherState {
         for name in ["qualification-runtime.log", "launch-runtime.log"] {
             let path = docsDir.appendingPathComponent("Diagnostics").appendingPathComponent(name)
             if let stages = try? String(contentsOf: path, encoding: .utf8), !stages.isEmpty {
-                out += "\n\n--- " + name + " ---\n" + String(stages.suffix(4000))
+                let limit = name == "launch-runtime.log" ? 16000 : 8000
+                out += "\n\n--- " + name + " ---\n" + String(stages.suffix(limit))
             }
         }
         return out

@@ -14,6 +14,14 @@ public sealed class GameBootstrap
 
     public IAndroidBridge AndroidBridge { get; }
 
+    // Filesystem and Cecil preparation is safe on a worker after CoreCLR startup.
+    // Keep this instance for LaunchManagedGame so the UI thread does not repeat it.
+    public void PrepareIosManagedGame(string assemblyPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(assemblyPath);
+        _entrypoint.PrepareIosAssemblies(assemblyPath, AndroidBridge);
+    }
+
     public int LaunchManagedGame(string assemblyPath, string[] arguments)
     {
         if (string.IsNullOrWhiteSpace(assemblyPath))

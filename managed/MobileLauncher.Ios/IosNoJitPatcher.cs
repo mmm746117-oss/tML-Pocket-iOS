@@ -15,7 +15,7 @@ public sealed record NoJitPatchResult(
 /// <summary>
 /// On-device Mono.Cecil pre-patcher for true standalone iOS No-JIT mode (DOTNET_InterpMode != 0).
 /// Rewrites and caches tModLoader.dll (plus optional ReLogic.dll and MonoMod.RuntimeDetour.dll)
-/// under &lt;cacheRoot&gt;/ios-nojit/&lt;sha256&gt;/ so repeat launches are instant and require zero runtime detours.
+/// under &lt;cacheRoot&gt;/ios-nojit/&lt;sha256&gt;/ so repeat launches reuse prepared output without runtime detours.
 /// </summary>
 public static class IosNoJitPatcher
 {
@@ -27,7 +27,8 @@ public static class IosNoJitPatcher
         string sourceTmlPath,
         string cacheRoot,
         string? compatibilityDirectory = null,
-        IEnumerable<string>? preparedHookTargets = null)
+        IEnumerable<string>? preparedHookTargets = null,
+        Action<string, string, int>? progress = null)
     {
         if (string.IsNullOrWhiteSpace(sourceTmlPath) || !File.Exists(sourceTmlPath))
         {
@@ -38,7 +39,9 @@ public static class IosNoJitPatcher
         string originalGameDir = Path.GetDirectoryName(fullSourcePath)!;
         string tmlFileName = Path.GetFileName(fullSourcePath);
 
+        progress?.Invoke("companions-relogic", "Finding game support libraries…", 0);
         string? reLogicPath = FindCompanionAssembly(originalGameDir, null, "ReLogic.dll");
+        progress?.Invoke("companions-detour", "Finding compatibility libraries…", 2);
         string? detourPath = FindCompanionAssembly(originalGameDir, compatibilityDirectory, "MonoMod.RuntimeDetour.dll");
 
         string[] normalizedHooks = preparedHookTargets?
@@ -48,14 +51,18 @@ public static class IosNoJitPatcher
             .OrderBy(s => s, StringComparer.Ordinal)
             .ToArray() ?? Array.Empty<string>();
 
-        string cacheKey = ComputeCacheKey(fullSourcePath, reLogicPath, detourPath, normalizedHooks);
+        string cacheKey = ComputeCacheKey(fullSourcePath, reLogicPath, detourPath, normalizedHooks, progress);
         string noJitRoot = Path.Combine(Path.GetFullPath(cacheRoot), "ios-nojit");
         string cacheDir = Path.Combine(noJitRoot, cacheKey);
         string cachedTmlPath = Path.Combine(cacheDir, tmlFileName);
         string readyMarker = Path.Combine(cacheDir, ".ready");
 
-        if (File.Exists(readyMarker) && File.Exists(cachedTmlPath))
+        progress?.Invoke("cache-check", "Checking prepared game files…", 12);
+        if (File.Exists(readyMarker) && File.Exists(cachedTmlPath) &&
+            (reLogicPath is null || File.Exists(Path.Combine(cacheDir, "ReLogic.dll"))) &&
+            (detourPath is null || File.Exists(Path.Combine(cacheDir, "MonoMod.RuntimeDetour.dll"))))
         {
+            progress?.Invoke("cache-hit", "Prepared game files are ready.", 100);
             Console.WriteLine($"[iOS No-JIT] Cache hit: {cacheDir}");
             return new NoJitPatchResult(cachedTmlPath, cacheDir, originalGameDir, CacheHit: true, AppliedPatches: 0);
         }
@@ -72,7 +79,8 @@ public static class IosNoJitPatcher
                 Path.Combine(stagingDir, tmlFileName),
                 originalGameDir,
                 compatibilityDirectory,
-                normalizedHooks);
+                normalizedHooks,
+                progress);
 
             if (reLogicPath is not null)
             {
@@ -80,7 +88,8 @@ public static class IosNoJitPatcher
                     reLogicPath,
                     Path.Combine(stagingDir, "ReLogic.dll"),
                     originalGameDir,
-                    compatibilityDirectory);
+                    compatibilityDirectory,
+                    progress);
             }
 
             if (detourPath is not null)
@@ -89,9 +98,13 @@ public static class IosNoJitPatcher
                     detourPath,
                     Path.Combine(stagingDir, "MonoMod.RuntimeDetour.dll"),
                     originalGameDir,
-                    compatibilityDirectory);
+                    compatibilityDirectory,
+                    progress);
             }
 
+            // The last cancellable progress notification precedes the publication boundary.
+            // A completed cache remains reusable even if its completion observer fails.
+            progress?.Invoke("cache-publish", "Saving prepared game files…", 95);
             File.WriteAllText(
                 Path.Combine(stagingDir, ".ready"),
                 $"version={PatcherVersion}\npatches={totalPatches}\n");
@@ -104,6 +117,7 @@ public static class IosNoJitPatcher
             Directory.Move(stagingDir, cacheDir);
             PruneOldCaches(noJitRoot, cacheKey);
 
+            progress?.Invoke("complete", "Game preparation complete.", 100);
             Console.WriteLine($"[iOS No-JIT] Prepared cached assemblies ({totalPatches} patches) at {cacheDir}");
             return new NoJitPatchResult(cachedTmlPath, cacheDir, originalGameDir, CacheHit: false, AppliedPatches: totalPatches);
         }
@@ -128,14 +142,19 @@ public static class IosNoJitPatcher
         string outputPath,
         string? gameDirectory = null,
         string? compatibilityDirectory = null,
-        IEnumerable<string>? preparedHookTargets = null)
+        IEnumerable<string>? preparedHookTargets = null,
+        Action<string, string, int>? progress = null)
     {
+        progress?.Invoke("tml-resolver", "Finding tModLoader dependencies…", 15);
         using var resolver = CreateResolver(sourcePath, gameDirectory, compatibilityDirectory);
+        progress?.Invoke("tml-read", "Reading tModLoader assemblies…", 20);
         using var assembly = AssemblyDefinition.ReadAssembly(
             sourcePath,
             new ReaderParameters { AssemblyResolver = resolver, InMemory = true });
 
+        progress?.Invoke("tml-patch", "Preparing tModLoader for iOS…", 25);
         int patches = PatchTModLoaderModule(assembly.MainModule, preparedHookTargets);
+        progress?.Invoke("tml-write", "Writing prepared tModLoader…", 55);
         WriteAssembly(assembly, outputPath);
         return patches;
     }
@@ -144,14 +163,19 @@ public static class IosNoJitPatcher
         string sourcePath,
         string outputPath,
         string? gameDirectory = null,
-        string? compatibilityDirectory = null)
+        string? compatibilityDirectory = null,
+        Action<string, string, int>? progress = null)
     {
+        progress?.Invoke("relogic-resolver", "Finding game library dependencies…", 65);
         using var resolver = CreateResolver(sourcePath, gameDirectory, compatibilityDirectory);
+        progress?.Invoke("relogic-read", "Reading game support libraries…", 67);
         using var assembly = AssemblyDefinition.ReadAssembly(
             sourcePath,
             new ReaderParameters { AssemblyResolver = resolver, InMemory = true });
 
+        progress?.Invoke("relogic-patch", "Preparing game support libraries…", 69);
         int patches = PatchReLogicModule(assembly.MainModule);
+        progress?.Invoke("relogic-write", "Writing prepared game libraries…", 72);
         WriteAssembly(assembly, outputPath);
         return patches;
     }
@@ -160,14 +184,19 @@ public static class IosNoJitPatcher
         string sourcePath,
         string outputPath,
         string? gameDirectory = null,
-        string? compatibilityDirectory = null)
+        string? compatibilityDirectory = null,
+        Action<string, string, int>? progress = null)
     {
+        progress?.Invoke("detour-resolver", "Finding compatibility dependencies…", 78);
         using var resolver = CreateResolver(sourcePath, gameDirectory, compatibilityDirectory);
+        progress?.Invoke("detour-read", "Reading compatibility libraries…", 80);
         using var assembly = AssemblyDefinition.ReadAssembly(
             sourcePath,
             new ReaderParameters { AssemblyResolver = resolver, InMemory = true });
 
+        progress?.Invoke("detour-patch", "Preparing compatibility libraries…", 82);
         int patches = PatchRuntimeDetourModule(assembly.MainModule);
+        progress?.Invoke("detour-write", "Writing prepared compatibility libraries…", 90);
         WriteAssembly(assembly, outputPath);
         return patches;
     }
@@ -1446,6 +1475,8 @@ public static class IosNoJitPatcher
         AddDir(compatDir);
         AddDir(AppContext.BaseDirectory);
         AddDir(Path.GetDirectoryName(typeof(IosNoJitPatcher).Assembly.Location));
+        // The iOS bundle keeps BCL assemblies in runtime/bcl, apart from the launcher.
+        AddDir(Path.GetDirectoryName(typeof(object).Assembly.Location));
 
         if (!string.IsNullOrWhiteSpace(gameDir))
         {
@@ -1503,17 +1534,22 @@ public static class IosNoJitPatcher
         string sourceTmlPath,
         string? reLogicPath,
         string? detourPath,
-        string[] preparedHooks)
+        string[] preparedHooks,
+        Action<string, string, int>? progress)
     {
+        progress?.Invoke("hash-start", "Checking source game files…", 4);
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hasher.AppendData(Encoding.UTF8.GetBytes(PatcherVersion + "\n"));
+        progress?.Invoke("hash-tml", "Checking tModLoader file contents…", 5);
         AppendFileHash(hasher, "tml", sourceTmlPath);
         if (reLogicPath is not null)
         {
+            progress?.Invoke("hash-relogic", "Checking game library contents…", 8);
             AppendFileHash(hasher, "relogic", reLogicPath);
         }
         if (detourPath is not null)
         {
+            progress?.Invoke("hash-detour", "Checking compatibility library contents…", 10);
             AppendFileHash(hasher, "detour", detourPath);
         }
         foreach (string hook in preparedHooks)

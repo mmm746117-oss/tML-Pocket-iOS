@@ -34,6 +34,12 @@ jobs:
       - run: cmake --build build/portable --parallel 4
       - run: ctest --test-dir build/portable --output-on-failure --output-junit converter-tests.xml
       - run: dotnet run --project managed/MobileLauncher.Ios.Tests -c Release
+      - run: dotnet run --project managed/MobileLauncher.Bootstrap.Tests -c Release
+      - run: dotnet run --project managed/MobileLauncher.Host.Tests -c Release
+      - name: Verify native launch thread handoff
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -pthread -Iios/tests/stubs -Iios/native/include ios/tests/RuntimeLaunchTests.cpp -ldl -o "$RUNNER_TEMP/tml-runtime-launch-tests"
+          "$RUNNER_TEMP/tml-runtime-launch-tests"
       - run: npm ci && npm run build
         working-directory: ui/launcher
       - uses: actions/upload-artifact@v4

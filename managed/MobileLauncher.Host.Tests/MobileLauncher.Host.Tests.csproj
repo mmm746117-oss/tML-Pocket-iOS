@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>MobileLauncher.Host.Tests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../MobileLauncher.Host/PreparedIosGameSession.cs" Link="PreparedIosGameSession.cs" />
+  </ItemGroup>
+</Project>

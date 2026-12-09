@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -13,6 +14,48 @@ public sealed class TmlLoaderEntrypoint
 {
     private static IDisposable? _loggingHooksBypass;
     private int _started;
+    private IosAssemblyPreparation? _iosPreparation;
+
+    private sealed record IosAssemblyPreparation(
+        string SourcePath,
+        bool NoJit,
+        bool UseCecil,
+        Assembly? SupportAssembly,
+        string LoadAssemblyPath,
+        string? OverrideDirectory);
+
+    public void PrepareIosAssemblies(string assemblyPath, IAndroidBridge bridge)
+    {
+        if (!IsIosRuntime())
+            throw new InvalidOperationException("The separate assembly preparation phase is only used on iOS.");
+        if (Volatile.Read(ref _started) != 0)
+            throw new InvalidOperationException("Restart the guest before preparing another game session.");
+
+        _iosPreparation = null;
+        string sourcePath = Path.GetFullPath(assemblyPath);
+        if (!File.Exists(sourcePath))
+            throw new FileNotFoundException("The selected tModLoader assembly was not found.", sourcePath);
+
+        bool noJit = IsInterpreterMode();
+        bool useCecil = noJit || Environment.GetEnvironmentVariable("TML_IOS_NATIVE_MONOMOD") != "1";
+        Assembly? iosAssembly = null;
+        string loadPath = sourcePath;
+        string? overrideDirectory = null;
+        if (useCecil)
+        {
+            IosCheckpoint("game-prepare-cecil");
+            Console.WriteLine($"[MobileLauncher.Bootstrap] [1/4] Preparing iOS Cecil-patched assemblies (noJit={noJit})...");
+            Console.Out.Flush();
+            IosCheckpoint("game-prepare-support-assembly");
+            iosAssembly = LoadIosSupportAssembly();
+            (loadPath, overrideDirectory) = PrepareIosNoJit(
+                iosAssembly, sourcePath, GetCompatibilityDirectory(), bridge);
+        }
+
+        _iosPreparation = new IosAssemblyPreparation(sourcePath, noJit, useCecil,
+            iosAssembly, loadPath, overrideDirectory);
+        IosCheckpoint("game-preparation-ready");
+    }
 
     public int Launch(
         string assemblyPath,
@@ -37,11 +80,7 @@ public sealed class TmlLoaderEntrypoint
         {
             var originalAssemblyPath = Path.GetFullPath(assemblyPath);
             var originalAssemblyDirectory = Path.GetDirectoryName(originalAssemblyPath)!;
-            var monoModPath = Path.Combine(AppContext.BaseDirectory, IsIosRuntime() ? "MonoMod.iOS" : "MonoMod.Android");
-            if (IsIosRuntime() && !Directory.Exists(monoModPath))
-            {
-                monoModPath = AppContext.BaseDirectory;
-            }
+            var monoModPath = GetCompatibilityDirectory();
             Environment.SetEnvironmentVariable("MONOMOD_PATH", monoModPath);
 
             bool isIos = IsIosRuntime();
@@ -51,18 +90,23 @@ public sealed class TmlLoaderEntrypoint
             string? overrideDirectory = null;
             Assembly? iosAssembly = null;
 
-            if (useIosCecil)
+            if (isIos)
             {
-                IosCheckpoint("game-prepare-cecil");
-                Console.WriteLine($"[MobileLauncher.Bootstrap] [1/4] Preparing iOS Cecil-patched assemblies (noJit={iosNoJit})...");
-                Console.Out.Flush();
-                iosAssembly = LoadIosSupportAssembly();
-                (loadAssemblyPath, overrideDirectory) = PrepareIosNoJit(
-                    iosAssembly,
-                    originalAssemblyPath,
-                    originalAssemblyDirectory,
-                    monoModPath,
-                    androidBridge);
+                var prepared = Interlocked.Exchange(ref _iosPreparation, null);
+                if (prepared is null || prepared.SourcePath != originalAssemblyPath ||
+                    prepared.NoJit != iosNoJit || prepared.UseCecil != useIosCecil)
+                {
+                    throw new BootstrapStageException(BootstrapStage.Validation,
+                        "The selected game has no matching completed preparation. Prepare it before launching.");
+                }
+                loadAssemblyPath = prepared.LoadAssemblyPath;
+                overrideDirectory = prepared.OverrideDirectory;
+                iosAssembly = prepared.SupportAssembly;
+                if (useIosCecil && iosAssembly is not null)
+                {
+                    IosCheckpoint("game-configure-bridge");
+                    ConfigureIosNoJit(iosAssembly, originalAssemblyDirectory, androidBridge);
+                }
             }
 
             using var dependencies = new GameAssemblyResolver(originalAssemblyDirectory, monoModPath, overrideDirectory);
@@ -182,6 +226,12 @@ public sealed class TmlLoaderEntrypoint
     [DllImport("main", EntryPoint = "tml_ios_runtime_checkpoint")]
     private static extern void IosCheckpoint([MarshalAs(UnmanagedType.LPUTF8Str)] string stage);
 
+    private static string GetCompatibilityDirectory()
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, IsIosRuntime() ? "MonoMod.iOS" : "MonoMod.Android");
+        return IsIosRuntime() && !Directory.Exists(path) ? AppContext.BaseDirectory : path;
+    }
+
     private static IDisposable? LoadBundledPatches(Assembly game, IAndroidBridge bridge)
     {
         // Only this fixed app-owned path may provide executable patches.
@@ -245,20 +295,46 @@ public sealed class TmlLoaderEntrypoint
     private static (string PatchedTmlPath, string CacheDirectory) PrepareIosNoJit(
         Assembly iosAssembly,
         string originalAssemblyPath,
-        string originalAssemblyDirectory,
         string monoModPath,
         IAndroidBridge bridge)
     {
-        var contentRoot = Environment.GetEnvironmentVariable("TML_ANDROID_CONTENT")
-            ?? throw new BootstrapStageException(BootstrapStage.Validation, "No Terraria Content directory configured.");
+        var elapsed = Stopwatch.StartNew();
+        void Report(string stage, string detail, int percent)
+        {
+            // Write the durable marker before entering either the native UI callback or Cecil.
+            IosCheckpoint("game-prepare-" + stage);
+            bridge.SetStartupStatus("Preparing tModLoader", detail, percent);
+            Console.WriteLine($"[iOS preparation +{elapsed.Elapsed.TotalSeconds:0.0}s] {detail}");
+            Console.Out.Flush();
+        }
 
+        IosCheckpoint("game-prepare-resolve-patcher");
         var patcherType = iosAssembly.GetType("MobileLauncher.Ios.IosNoJitPatcher", throwOnError: true)!;
         var prepareMethod = patcherType.GetMethod("PrepareCachedAssemblies", BindingFlags.Public | BindingFlags.Static)!;
-        var result = prepareMethod.Invoke(null, new object?[] { originalAssemblyPath, bridge.CacheDirectory, monoModPath, null })!;
+        IosCheckpoint("game-prepare-invoke-patcher");
+        var result = prepareMethod.Invoke(null, new object?[]
+        {
+            originalAssemblyPath, bridge.CacheDirectory, monoModPath, null,
+            new Action<string, string, int>(Report)
+        })!;
+        IosCheckpoint("game-prepare-read-result");
         string patchedTmlPath = (string)result.GetType().GetProperty("PatchedTmlPath")!.GetValue(result)!;
         string cacheDirectory = (string)result.GetType().GetProperty("CacheDirectory")!.GetValue(result)!;
         bool cacheHit = (bool)result.GetType().GetProperty("CacheHit")!.GetValue(result)!;
         int appliedPatches = (int)result.GetType().GetProperty("AppliedPatches")!.GetValue(result)!;
+
+        Console.WriteLine(
+            $"[MobileLauncher.Bootstrap] iOS assemblies prepared: cacheHit={cacheHit}, patches={appliedPatches}, elapsed={elapsed.Elapsed.TotalSeconds:0.0}s, dir={cacheDirectory}");
+        return (patchedTmlPath, cacheDirectory);
+    }
+
+    private static void ConfigureIosNoJit(
+        Assembly iosAssembly,
+        string originalAssemblyDirectory,
+        IAndroidBridge bridge)
+    {
+        var contentRoot = Environment.GetEnvironmentVariable("TML_ANDROID_CONTENT")
+            ?? throw new BootstrapStageException(BootstrapStage.Validation, "No Terraria Content directory configured.");
 
         // Bind static No-JIT bridge callbacks before loading/invoking the patched game assembly.
         var bridgeType = iosAssembly.GetType("MobileLauncher.Ios.IosNoJitBridge", throwOnError: true)!;
@@ -289,9 +365,6 @@ public sealed class TmlLoaderEntrypoint
         bridgeType.GetMethod("SetHideStartupStatus", BindingFlags.Public | BindingFlags.Static)
             ?.Invoke(null, new object?[] { new Action(() => bridge.HideStartupStatus()) });
 
-        Console.WriteLine(
-            $"[MobileLauncher.Bootstrap] iOS No-JIT mode ready: cacheHit={cacheHit}, patches={appliedPatches}, dir={cacheDirectory}");
-        return (patchedTmlPath, cacheDirectory);
     }
 
     private static void AttachIosNoJitGameAssembly(Assembly iosAssembly, Assembly gameAssembly)

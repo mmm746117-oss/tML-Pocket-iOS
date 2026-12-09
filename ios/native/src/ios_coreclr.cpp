@@ -135,10 +135,13 @@ size_t host_get_runtime_property(
 }
 
 void set_error(std::string msg) {
-    std::lock_guard lock(g_mutex);
-    g_last_error = std::move(msg);
-    if (!g_last_error.empty()) {
-        tml_pocket_managed_log(6, g_last_error.c_str());
+    {
+        std::lock_guard lock(g_mutex);
+        g_last_error = msg;
+    }
+    // UI/log callbacks may read the error or record another checkpoint.
+    if (!msg.empty()) {
+        tml_pocket_managed_log(6, msg.c_str());
     }
 }
 
@@ -469,12 +472,35 @@ bool check_mode(int mode) {
     return true;
 }
 
+void configure_game_env(
+    const char* app_bundle_dir, const char* docs_dir, const char* cache_dir,
+    const char* tml_assembly_path, const char* terraria_content_dir, int effective_interp) {
+    if (effective_interp != 0) {
+        setenv("DOTNET_InterpMode", std::to_string(effective_interp).c_str(), 1);
+        setenv("TML_IOS_NOJIT", "1", 1);
+    } else {
+        unsetenv("TML_IOS_NOJIT");
+    }
+    configure_common_env(app_bundle_dir, docs_dir, cache_dir, effective_interp);
+    setenv("TML_TMODLOADER_ASSEMBLY", tml_assembly_path, 1);
+    setenv("TML_ANDROID_CONTENT", terraria_content_dir, 1);
+    std::string terraria_root = fs::path(terraria_content_dir).parent_path().string();
+    setenv("TML_ANDROID_TERRARIA_ROOT", terraria_root.c_str(), 1);
+    if (getenv("TML_MOBILE_PATCHES") == nullptr) {
+        setenv("TML_MOBILE_PATCHES", "mobile-perf", 1);
+    }
+}
+
 } // namespace
 
 extern "C" {
 
 __attribute__((visibility("default"))) void tml_ios_runtime_checkpoint(const char* stage) {
     checkpoint(stage);
+}
+
+__attribute__((visibility("default"))) void tml_ios_set_launch_error(const char* message) {
+    set_error(message ? message : "");
 }
 
 __attribute__((visibility("default"))) int tml_ios_run_selftest(
@@ -554,6 +580,40 @@ __attribute__((visibility("default"))) int tml_ios_prepare_runtime(
     return initialized ? 0 : -1;
 }
 
+__attribute__((visibility("default"))) int tml_ios_prepare_game(
+    const char* app_bundle_dir,
+    const char* docs_dir,
+    const char* cache_dir,
+    const char* tml_assembly_path,
+    const char* terraria_content_dir,
+    int interp_mode) {
+    std::unique_lock lock(g_runtime_run, std::try_to_lock);
+    if (!lock.owns_lock()) return -3;
+    set_error("");
+    if (!app_bundle_dir || !docs_dir || !cache_dir || !tml_assembly_path || !terraria_content_dir) {
+        set_error("tml_ios_prepare_game received null argument");
+        return -1;
+    }
+    if (pthread_main_np()) {
+        set_error("Game assembly preparation requires a worker thread.");
+        return -1;
+    }
+    if (g_initialized_mode.load() < 0) {
+        set_error("Initialize CoreCLR on the UIKit thread before preparing the game.");
+        return -1;
+    }
+
+    begin_checkpoints(docs_dir, "launch-runtime.log", false);
+    checkpoint("game-preparation-worker-begin");
+    int effective_interp = resolve_effective_interp_mode(app_bundle_dir, interp_mode);
+    if (!check_mode(effective_interp)) return -4;
+    configure_game_env(app_bundle_dir, docs_dir, cache_dir, tml_assembly_path, terraria_content_dir, effective_interp);
+    std::vector<const char*> args = { "--ios-prepare-game", tml_assembly_path, terraria_content_dir };
+    int result = execute_host(app_bundle_dir, args, effective_interp);
+    checkpoint(result == 0 ? "game-preparation-worker-ready" : "game-preparation-worker-failed");
+    return result;
+}
+
 __attribute__((visibility("default"))) int tml_ios_launch_game(
     const char* app_bundle_dir,
     const char* docs_dir,
@@ -568,32 +628,16 @@ __attribute__((visibility("default"))) int tml_ios_launch_game(
         set_error("tml_ios_launch_game received null argument");
         return -1;
     }
+    if (!pthread_main_np()) {
+        set_error("The game must enter SDL on the UIKit main thread.");
+        return -1;
+    }
 
     begin_checkpoints(docs_dir, "launch-runtime.log", false);
     checkpoint("launch-begin");
     int effective_interp = resolve_effective_interp_mode(app_bundle_dir, interp_mode);
     if (!check_mode(effective_interp)) return -4;
-    if (effective_interp != 0) {
-        setenv("DOTNET_InterpMode", std::to_string(effective_interp).c_str(), 1);
-        setenv("TML_IOS_NOJIT", "1", 1);
-    } else {
-        unsetenv("TML_IOS_NOJIT");
-    }
-
-    configure_common_env(app_bundle_dir, docs_dir, cache_dir, effective_interp);
-    setenv("TML_TMODLOADER_ASSEMBLY", tml_assembly_path, 1);
-    setenv("TML_ANDROID_CONTENT", terraria_content_dir, 1);
-    std::string terraria_root = fs::path(terraria_content_dir).parent_path().string();
-    setenv("TML_ANDROID_TERRARIA_ROOT", terraria_root.c_str(), 1);
-    // Preserve launcher-selected mobile patches (e.g. "mobile-perf"); default to mobile-perf.
-    if (getenv("TML_MOBILE_PATCHES") == nullptr) {
-        setenv("TML_MOBILE_PATCHES", "mobile-perf", 1);
-    }
-
-    if (!pthread_main_np()) {
-        set_error("The game must enter SDL on the UIKit main thread.");
-        return -1;
-    }
+    configure_game_env(app_bundle_dir, docs_dir, cache_dir, tml_assembly_path, terraria_content_dir, effective_interp);
     SDL_SetMainReady();
 
     std::string work_dir = fs::path(tml_assembly_path).parent_path().string();
