@@ -35,11 +35,16 @@ enum ContentInventory {
             if cancelled() { throw ZipExtractor.ZipError.cancelled }
             if !hasHeader(path, under: root) {
                 failures += 1
-                if firstFailures.count < 12 { firstFailures.append(path) }
+                if firstFailures.count < 12 {
+                    let file = root.appendingPathComponent(path)
+                    let exists = FileManager.default.fileExists(atPath: file.path)
+                    let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+                    firstFailures.append("\(path) [\(exists ? "invalid header or file size" : "missing"); bytes=\(size.map(String.init) ?? "unknown")]")
+                }
             }
         }
         if failures > 0 {
-            throw ZipExtractor.ZipError.invalidArchive("\(failures) missing or invalid resources in \(profile). First entries: " + firstFailures.joined(separator: ", "))
+            throw ZipExtractor.ZipError.invalidArchive("\(failures) missing or invalid resources in \(profile). Content directory: \(root.path). First entries: " + firstFailures.joined(separator: ", "))
         }
     }
 
