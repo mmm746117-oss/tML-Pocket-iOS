@@ -88,7 +88,7 @@ public sealed class GameAssemblyResolver : IDisposable
             return null;
         }
 
-        Console.WriteLine($"[MobileLauncher.Bootstrap] Resolved {requestedAssembly.FullName} from {path}");
+        Console.WriteLine("[MobileLauncher.Bootstrap] Resolved " + requestedAssembly.FullName + " from " + path);
         return context.LoadFromAssemblyPath(path);
     }
 
@@ -127,14 +127,16 @@ public sealed class GameAssemblyResolver : IDisposable
 
     private static int GetAssemblyCandidatePriority(string path)
     {
+        string separator = Path.DirectorySeparatorChar.ToString();
+        string runtimeDirectory = separator + "runtimes" + separator;
         if (IsIosRuntime())
         {
-            if (path.Contains($"{Path.DirectorySeparatorChar}runtimes{Path.DirectorySeparatorChar}ios", StringComparison.OrdinalIgnoreCase) ||
-                path.Contains($"{Path.DirectorySeparatorChar}runtimes{Path.DirectorySeparatorChar}osx", StringComparison.OrdinalIgnoreCase))
+            if (path.Contains(runtimeDirectory + "ios", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains(runtimeDirectory + "osx", StringComparison.OrdinalIgnoreCase))
             {
                 return 0;
             }
-            if (path.Contains($"{Path.DirectorySeparatorChar}runtimes{Path.DirectorySeparatorChar}unix{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+            if (path.Contains(runtimeDirectory + "unix" + separator, StringComparison.OrdinalIgnoreCase))
             {
                 return 1;
             }
@@ -142,14 +144,14 @@ public sealed class GameAssemblyResolver : IDisposable
 
         if (IsAndroidRuntime() &&
             path.Contains(
-                $"{Path.DirectorySeparatorChar}runtimes{Path.DirectorySeparatorChar}linux{Path.DirectorySeparatorChar}",
+                runtimeDirectory + "linux" + separator,
                 StringComparison.OrdinalIgnoreCase))
         {
             return 0;
         }
 
         if (path.Contains(
-                $"{Path.DirectorySeparatorChar}runtimes{Path.DirectorySeparatorChar}",
+                runtimeDirectory,
                 StringComparison.OrdinalIgnoreCase))
         {
             return 1;

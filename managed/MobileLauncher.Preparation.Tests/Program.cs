@@ -9,9 +9,26 @@ using MobileLauncher.Ios;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
+if (args.Length == 2 && args[0] is "--verify-launcher-directory" or "--verify-ipa")
+{
+    try
+    {
+        if (args[0] == "--verify-ipa") StartupFormattingGuard.VerifyIpa(Path.GetFullPath(args[1]));
+        else StartupFormattingGuard.VerifyDirectory(Path.GetFullPath(args[1]));
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine("Launcher formatting verification failed: " + error.Message);
+        return 1;
+    }
+}
+
 if (args.Length is not (2 or 4) || args[0] != "--native-shim" ||
     (args.Length == 4 && args[2] != "--release-assembly"))
-    throw new ArgumentException("Expected --native-shim PATH [--release-assembly PATH]");
+    throw new ArgumentException("Expected --native-shim PATH [--release-assembly PATH], --verify-launcher-directory PATH, or --verify-ipa PATH");
+
+StartupFormattingGuard.VerifyDirectory(AppContext.BaseDirectory);
 
 var checkpoints = new Checkpoints(Path.GetFullPath(args[1]));
 var root = Path.Combine(Path.GetTempPath(), "tml-preparation-integration-" + Guid.NewGuid().ToString("N"));

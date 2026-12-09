@@ -65,12 +65,12 @@ public static class IosNoJitPatcher
             (detourPath is null || File.Exists(Path.Combine(cacheDir, "MonoMod.RuntimeDetour.dll"))))
         {
             progress?.Invoke("cache-hit", "Prepared game files are ready.", 100);
-            Console.WriteLine($"[iOS No-JIT] Cache hit: {cacheDir}");
+            Console.WriteLine("[iOS No-JIT] Cache hit: " + cacheDir);
             return new NoJitPatchResult(cachedTmlPath, cacheDir, originalGameDir, CacheHit: true, AppliedPatches: 0);
         }
 
         Directory.CreateDirectory(noJitRoot);
-        string stagingDir = Path.Combine(noJitRoot, $".staging-{cacheKey[..12]}-{Guid.NewGuid():N}");
+        string stagingDir = Path.Combine(noJitRoot, ".staging-" + cacheKey[..12] + "-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stagingDir);
 
         try
@@ -112,7 +112,7 @@ public static class IosNoJitPatcher
             progress?.Invoke("cache-publish", "Saving prepared game files…", 95);
             File.WriteAllText(
                 Path.Combine(stagingDir, ".ready"),
-                $"version={PatcherVersion}\npatches={totalPatches}\n");
+                "version=" + PatcherVersion + "\npatches=" + totalPatches.ToString() + "\n");
 
             if (Directory.Exists(cacheDir))
             {
@@ -123,7 +123,7 @@ public static class IosNoJitPatcher
             IosPreparationFiles.PruneCaches(noJitRoot, cacheKey);
 
             progress?.Invoke("complete", "Game preparation complete.", 100);
-            Console.WriteLine($"[iOS No-JIT] Prepared cached assemblies ({totalPatches} patches) at {cacheDir}");
+            Console.WriteLine("[iOS No-JIT] Prepared cached assemblies (" + totalPatches.ToString() + " patches) at " + cacheDir);
             return new NoJitPatchResult(cachedTmlPath, cacheDir, originalGameDir, CacheHit: false, AppliedPatches: totalPatches);
         }
         finally
@@ -546,7 +546,7 @@ public static class IosNoJitPatcher
                 var targetMethod = ResolveMethodByKey(mod, key);
                 if (targetMethod is null)
                 {
-                    Console.WriteLine($"[iOS No-JIT] Prepared hook target not found: {key}");
+                    Console.WriteLine("[iOS No-JIT] Prepared hook target not found: " + key);
                     continue;
                 }
 
@@ -734,7 +734,7 @@ public static class IosNoJitPatcher
         var hookInvoke = GetDelegateMethod(module, hookType, "Invoke");
 
         var original = CopyOriginalBody(target);
-        string uniqueSuffix = $"{target.Name}_{target.MetadataToken.RID}";
+        string uniqueSuffix = target.Name + "_" + target.MetadataToken.RID.ToString();
         var bridge = new TypeDefinition(
             "",
             "<TmlNoJitHook>" + uniqueSuffix,
@@ -1004,7 +1004,7 @@ public static class IosNoJitPatcher
                 14 => typeof(Action<,,,,,,,,,,,,,>),
                 15 => typeof(Action<,,,,,,,,,,,,,,>),
                 16 => typeof(Action<,,,,,,,,,,,,,,,>),
-                _ => throw new NotSupportedException($"Too many Action parameters: {argTypes.Count}")
+                _ => throw new NotSupportedException("Too many Action parameters: " + argTypes.Count.ToString())
             };
             var generic = new GenericInstanceType(mod.ImportReference(openAction));
             foreach (var arg in argTypes)
@@ -1034,7 +1034,7 @@ public static class IosNoJitPatcher
                 14 => typeof(Func<,,,,,,,,,,,,,,>),
                 15 => typeof(Func<,,,,,,,,,,,,,,,>),
                 16 => typeof(Func<,,,,,,,,,,,,,,,,>),
-                _ => throw new NotSupportedException($"Too many Func parameters: {argTypes.Count}")
+                _ => throw new NotSupportedException("Too many Func parameters: " + argTypes.Count.ToString())
             };
             var generic = new GenericInstanceType(mod.ImportReference(openFunc));
             foreach (var arg in argTypes)
@@ -1106,7 +1106,7 @@ public static class IosNoJitPatcher
     internal static string FormatKey(MethodDefinition method)
     {
         string parameters = string.Join(",", method.Parameters.Select(p => p.ParameterType.FullName));
-        return $"{method.DeclaringType.FullName}::{method.Name}({parameters})";
+        return method.DeclaringType.FullName + "::" + method.Name + "(" + parameters + ")";
     }
 
     private static bool ForceSocialModeNone(ModuleDefinition mod, MethodDefinition socialInit)
@@ -1354,7 +1354,7 @@ public static class IosNoJitPatcher
     {
         var original = AddMethod(
             target.DeclaringType,
-            $"<TmlNoJitOrig>{target.Name}_{target.MetadataToken.RID}",
+            "<TmlNoJitOrig>" + target.Name + "_" + target.MetadataToken.RID.ToString(),
             MethodAttributes.Private | (target.IsStatic ? MethodAttributes.Static : 0),
             target.ReturnType,
             target.Parameters.Select(p => p.ParameterType));
@@ -1437,7 +1437,7 @@ public static class IosNoJitPatcher
         int i => Instruction.Create(src.OpCode, i),
         ParameterDefinition p => Instruction.Create(src.OpCode, p),
         VariableDefinition v => Instruction.Create(src.OpCode, v),
-        _ => throw new NotSupportedException($"Unsupported template operand: {src.Operand.GetType().Name}")
+        _ => throw new NotSupportedException("Unsupported template operand: " + src.Operand.GetType().Name)
     };
 
     private static void ExpandShortBranches(MethodBody body)

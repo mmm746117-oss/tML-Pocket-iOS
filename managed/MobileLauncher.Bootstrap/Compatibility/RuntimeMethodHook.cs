@@ -16,7 +16,7 @@ public sealed class RuntimeMethodHook : IDisposable
         if (target.ContainsGenericParameters || target.ReturnType.IsByRef ||
             target.GetParameters().Any(parameter => parameter.ParameterType.IsByRef && (!parameter.IsOut || parameter.IsIn)))
         {
-            throw new NotSupportedException($"Unsupported runtime patch signature: {target}");
+            throw new NotSupportedException("Unsupported runtime patch signature: " + target.ToString());
         }
 
         var parameterTypes = target.GetParameters().Select(parameter => parameter.ParameterType).ToList();
@@ -39,7 +39,7 @@ public sealed class RuntimeMethodHook : IDisposable
         // MonoMod rejects that closed static delegate. Emit a genuine static adapter
         // and store the interception delegate in its collectible generated type.
         var adapter = AssemblyBuilder.DefineDynamicAssembly(
-            new AssemblyName($"MobileLauncher.Hook.{Guid.NewGuid():N}"), AssemblyBuilderAccess.RunAndCollect)
+            new AssemblyName("MobileLauncher.Hook." + Guid.NewGuid().ToString("N")), AssemblyBuilderAccess.RunAndCollect)
             .DefineDynamicModule("Hooks").DefineType("Adapter", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
         var dispatchType = typeof(Func<Delegate, object?[], object?>);
         var dispatchField = adapter.DefineField("Dispatch", dispatchType, FieldAttributes.Public | FieldAttributes.Static);

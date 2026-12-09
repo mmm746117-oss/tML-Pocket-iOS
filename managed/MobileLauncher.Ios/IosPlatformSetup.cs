@@ -61,24 +61,28 @@ public static class IosPlatformSetup
         {
             Environment.SetEnvironmentVariable("TML_IOS_NOJIT", "1");
             Console.WriteLine(
-                $"[MobileLauncher.Ios] No-JIT interpreter mode active (DOTNET_InterpMode={Environment.GetEnvironmentVariable("DOTNET_InterpMode") ?? "<auto>"}, " +
-                $"jit={(NativeIosMonoMod.IsJitEnabled() != 0 ? "enabled" : "disabled")}, clrjit={(HasActiveClrJit() ? "active" : "inactive")}); " +
+                "[MobileLauncher.Ios] No-JIT interpreter mode active (DOTNET_InterpMode=" +
+                (Environment.GetEnvironmentVariable("DOTNET_InterpMode") ?? "<auto>") + ", " +
+                "jit=" + (NativeIosMonoMod.IsJitEnabled() != 0 ? "enabled" : "disabled") +
+                ", clrjit=" + (HasActiveClrJit() ? "active" : "inactive") + "); " +
                 "using Cecil pre-patcher (skipped MonoMod PlatformTriple setup).");
         }
         else
         {
             Console.WriteLine(
-                $"[MobileLauncher.Ios] RyuJIT mode active with Cecil pre-patcher (DOTNET_InterpMode={Environment.GetEnvironmentVariable("DOTNET_InterpMode") ?? "0"}, " +
-                $"jit={(NativeIosMonoMod.IsJitEnabled() != 0 ? "enabled" : "disabled")}); skipped native MonoMod detours for TXM/W^X safety.");
+                "[MobileLauncher.Ios] RyuJIT mode active with Cecil pre-patcher (DOTNET_InterpMode=" +
+                (Environment.GetEnvironmentVariable("DOTNET_InterpMode") ?? "0") + ", " +
+                "jit=" + (NativeIosMonoMod.IsJitEnabled() != 0 ? "enabled" : "disabled") +
+                "); skipped native MonoMod detours for TXM/W^X safety.");
         }
 
         Console.WriteLine(
-            $"[MobileLauncher.Ios] Platform setup complete: " +
-            $"runtime={RuntimeInformation.FrameworkDescription}, " +
-            $"arch={RuntimeInformation.ProcessArchitecture}, " +
-            $"jit={(NativeIosMonoMod.IsJitEnabled() != 0 ? "enabled" : "disabled")}, " +
-            $"dynCodeCompiled={System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled}, " +
-            $"noJit={noJit}, cecilPatch={cecilPatch}");
+            "[MobileLauncher.Ios] Platform setup complete: " +
+            "runtime=" + RuntimeInformation.FrameworkDescription + ", " +
+            "arch=" + RuntimeInformation.ProcessArchitecture.ToString() + ", " +
+            "jit=" + (NativeIosMonoMod.IsJitEnabled() != 0 ? "enabled" : "disabled") + ", " +
+            "dynCodeCompiled=" + System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled.ToString() + ", " +
+            "noJit=" + noJit.ToString() + ", cecilPatch=" + cecilPatch.ToString());
     }
 
     private static IntPtr ResolveIosNativeLibrary(Assembly assembly, string libraryName)
@@ -91,9 +95,9 @@ public static class IosPlatformSetup
         string stem = NormalizeLibraryStem(libraryName);
         string[] candidates =
         {
-            $"@rpath/lib{stem}.dylib",
-            $"@executable_path/Frameworks/lib{stem}.dylib",
-            $"lib{stem}.dylib",
+            "@rpath/lib" + stem + ".dylib",
+            "@executable_path/Frameworks/lib" + stem + ".dylib",
+            "lib" + stem + ".dylib",
             libraryName
         };
 
@@ -156,8 +160,9 @@ public static class IosPlatformSetup
         var runtime = new IosRuntimeProxy(innerRuntime);
         PlatformTriple.SetPlatformTriple(new PlatformTriple(arch, system, runtime));
         Console.WriteLine(
-            $"[MobileLauncher.Ios] Installed MonoMod PlatformTriple: " +
-            $"sys={system.GetType().Name}, arch={arch.GetType().Name}, rt={innerRuntime.GetType().Name}, jitHook={runtime.JitHookEnabled}");
+            "[MobileLauncher.Ios] Installed MonoMod PlatformTriple: " +
+            "sys=" + system.GetType().Name + ", arch=" + arch.GetType().Name +
+            ", rt=" + innerRuntime.GetType().Name + ", jitHook=" + runtime.JitHookEnabled.ToString());
     }
 
     private sealed class IosRuntimeProxy : IRuntime, IInitialize<PlatformTriple>, IInitialize

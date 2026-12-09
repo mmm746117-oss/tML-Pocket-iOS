@@ -49,7 +49,7 @@ public sealed class TmlLoaderEntrypoint
         if (useCecil)
         {
             IosCheckpoint("game-prepare-cecil");
-            Console.WriteLine($"[MobileLauncher.Bootstrap] [1/4] Preparing iOS Cecil-patched assemblies (noJit={noJit})...");
+            Console.WriteLine("[MobileLauncher.Bootstrap] [1/4] Preparing iOS Cecil-patched assemblies (noJit=" + noJit.ToString() + ")...");
             Console.Out.Flush();
             // The host already loaded and initialized this exact support assembly.
             // Rediscovering it via GetAssemblies/GetName touches unrelated runtime metadata.
@@ -80,7 +80,7 @@ public sealed class TmlLoaderEntrypoint
 
         if (!File.Exists(assemblyPath))
         {
-            throw new BootstrapStageException(BootstrapStage.Validation, $"tModLoader assembly was not found: {assemblyPath}");
+            throw new BootstrapStageException(BootstrapStage.Validation, "tModLoader assembly was not found: " + assemblyPath);
         }
 
         Directory.CreateDirectory(workingDirectory);
@@ -144,13 +144,14 @@ public sealed class TmlLoaderEntrypoint
                     if (!string.Equals(companionAssembly.Location, patchedCompanion, StringComparison.OrdinalIgnoreCase))
                     {
                         Console.WriteLine(
-                            $"[MobileLauncher.Bootstrap] Note: {simpleName} is loaded from '{companionAssembly.Location}'; prepared copy is '{patchedCompanion}'.");
+                            "[MobileLauncher.Bootstrap] Note: " + simpleName + " is loaded from '" +
+                            companionAssembly.Location + "'; prepared copy is '" + patchedCompanion + "'.");
                     }
                 }
             }
 
             if (isIos) IosCheckpoint("game-load-assembly");
-            Console.WriteLine($"[MobileLauncher.Bootstrap] [2/4] Loading tModLoader from {loadAssemblyPath}");
+            Console.WriteLine("[MobileLauncher.Bootstrap] [2/4] Loading tModLoader from " + loadAssemblyPath);
             Console.Out.Flush();
             Assembly assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(loadAssemblyPath);
             if (useIosCecil && iosAssembly is not null)
@@ -180,7 +181,8 @@ public sealed class TmlLoaderEntrypoint
                 throw new BootstrapStageException(BootstrapStage.Runtime, "tModLoader assembly has no entry point.");
             }
 
-            Console.WriteLine($"[MobileLauncher.Bootstrap] [4/4] Invoking entry point {entryPoint.DeclaringType?.FullName}.{entryPoint.Name}...");
+            Console.WriteLine("[MobileLauncher.Bootstrap] [4/4] Invoking entry point " +
+                entryPoint.DeclaringType?.FullName + "." + entryPoint.Name + "...");
             Console.Out.Flush();
 
             if (isIos) IosCheckpoint("game-invoke-entry");
@@ -277,9 +279,9 @@ public sealed class TmlLoaderEntrypoint
         var isAndroid = platformType?.GetProperty("IsAndroid", BindingFlags.Public | BindingFlags.Static)
             ?.GetValue(null) as bool? ?? false;
         Console.WriteLine(
-            $"[MobileLauncher.Bootstrap] PlatformType={(IsIosRuntime() ? "iOS" : isAndroid ? "Android" : "Other")}; " +
-            $"iosNoJit={iosNoJit}; files={bridge.FilesDirectory}; cache={bridge.CacheDirectory}; " +
-            $"platformServicesConfigured={servicesConfigured}");
+            "[MobileLauncher.Bootstrap] PlatformType=" + (IsIosRuntime() ? "iOS" : isAndroid ? "Android" : "Other") + "; " +
+            "iosNoJit=" + iosNoJit.ToString() + "; files=" + bridge.FilesDirectory + "; cache=" + bridge.CacheDirectory + "; " +
+            "platformServicesConfigured=" + servicesConfigured.ToString());
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -310,7 +312,8 @@ public sealed class TmlLoaderEntrypoint
         int appliedPatches = (int)result.GetType().GetProperty("AppliedPatches")!.GetValue(result)!;
 
         Console.WriteLine(
-            $"[MobileLauncher.Bootstrap] iOS assemblies prepared: cacheHit={cacheHit}, patches={appliedPatches}, dir={cacheDirectory}");
+            "[MobileLauncher.Bootstrap] iOS assemblies prepared: cacheHit=" + cacheHit.ToString() +
+            ", patches=" + appliedPatches.ToString() + ", dir=" + cacheDirectory);
         return (patchedTmlPath, cacheDirectory);
     }
 
@@ -466,7 +469,7 @@ public sealed class TmlLoaderEntrypoint
         }
 
         _loggingHooksBypass = JitCompatibilityHooks.InstallLoggingBypass(initialize);
-        Console.WriteLine($"[MobileLauncher.Bootstrap] Applied {(IsIosRuntime() ? "iOS" : "Android")} LoggingHooks MonoMod hook.");
+        Console.WriteLine("[MobileLauncher.Bootstrap] Applied " + (IsIosRuntime() ? "iOS" : "Android") + " LoggingHooks MonoMod hook.");
     }
 
     private static class JitCompatibilityHooks
@@ -486,7 +489,7 @@ public sealed class TmlLoaderEntrypoint
         {
             Architecture.Arm64 => ArchitectureKind.Arm64,
             Architecture.X64 => ArchitectureKind.x86_64,
-            _ => throw new PlatformNotSupportedException($"Unsupported Android process architecture: {processArchitecture}")
+            _ => throw new PlatformNotSupportedException("Unsupported Android process architecture: " + processArchitecture.ToString())
         };
         var detected = PlatformDetection.Architecture;
         if (detected == expected) return;
@@ -495,9 +498,9 @@ public sealed class TmlLoaderEntrypoint
         // its first PlatformTriple. The running CoreCLR knows its own instruction set.
         var field = typeof(PlatformDetection).GetField("arch", BindingFlags.NonPublic | BindingFlags.Static);
         if (field?.FieldType != typeof(ArchitectureKind))
-            throw new PlatformNotSupportedException($"Cannot correct MonoMod architecture {detected} to {expected}.");
+            throw new PlatformNotSupportedException("Cannot correct MonoMod architecture " + detected.ToString() + " to " + expected.ToString() + ".");
         field.SetValue(null, expected);
-        Console.WriteLine($"[MobileLauncher.Bootstrap] Corrected MonoMod architecture {detected} to {expected}.");
+        Console.WriteLine("[MobileLauncher.Bootstrap] Corrected MonoMod architecture " + detected.ToString() + " to " + expected.ToString() + ".");
     }
 
     private static bool IsAndroidRuntime() => OperatingSystem.IsAndroid() ||

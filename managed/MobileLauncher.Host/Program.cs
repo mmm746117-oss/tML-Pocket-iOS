@@ -112,7 +112,7 @@ int RunHost()
             PreparedIosGameSession.Discard();
             IosSetLaunchError("iOS runtime setup failed: " + exception.GetBaseException().Message);
         }
-        Console.Error.WriteLine($"iOS platform setup / self-test failed: {exception}");
+        Console.Error.WriteLine("iOS platform setup / self-test failed: " + exception.ToString());
         return 1;
     }
 
@@ -169,9 +169,9 @@ int RunHost()
             // The iOS launcher draws its startup overlay and records memory in native checkpoints.
             var gcInfo = GC.GetGCMemoryInfo();
             Console.WriteLine(
-                $"[MobileLauncher.Host] Launching game: assembly={assemblyPath}, content={contentRoot}, " +
-                $"noJit=False, cecilPatch=False, gcAvailMiB={gcInfo.TotalAvailableMemoryBytes / (1024 * 1024)}, " +
-                $"gcHardLimit={Environment.GetEnvironmentVariable("DOTNET_GCHeapHardLimit") ?? "<auto>"}");
+                "[MobileLauncher.Host] Launching game: assembly=" + assemblyPath + ", content=" + contentRoot + ", " +
+                "noJit=False, cecilPatch=False, gcAvailMiB=" + (gcInfo.TotalAvailableMemoryBytes / (1024 * 1024)).ToString() + ", " +
+                "gcHardLimit=" + (Environment.GetEnvironmentVariable("DOTNET_GCHeapHardLimit") ?? "<auto>"));
             Console.Out.Flush();
             bridge.SetStartupStatus("正在进入游戏", "正在加载 tModLoader (RyuJIT)，等待游戏画面…", -1);
         }
@@ -190,7 +190,7 @@ int RunHost()
             IosSetLaunchError((isGamePreparation ? "tModLoader preparation failed: " : "tModLoader startup failed: ") +
                 exception.GetBaseException().Message);
         }
-        Console.Error.WriteLine($"Imported tModLoader startup failed: {exception}");
+        Console.Error.WriteLine("Imported tModLoader startup failed: " + exception.ToString());
         if (!isIos) bridge.SetStartupStatus("Startup failed", exception.ToString(), 0);
         return 1;
     }

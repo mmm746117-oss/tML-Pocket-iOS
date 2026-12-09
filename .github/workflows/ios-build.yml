@@ -169,6 +169,9 @@ jobs:
           chmod +x ios/scripts/fetch-ios-runtime.sh ios/scripts/build-ipa.sh
           bash ios/scripts/build-ipa.sh
 
+      - name: Verify packaged launcher avoids interpreter formatting crash
+        run: dotnet run --project managed/MobileLauncher.Preparation.Tests -c Release -- --verify-ipa build/ios/tMLPocket-ios-unsigned.ipa
+
       - name: Cache compiled native dependencies
         if: ${{ !cancelled() && steps.restore-native.outputs.cache-hit != 'true' && hashFiles('build/ios/converter/converter/libterraria_converter.dylib', 'build/ios/native/libmain.dylib') != '' }}
         uses: actions/cache/save@v4

@@ -42,7 +42,7 @@ public sealed class ImportedGameCompatibility : IDisposable
                     distribution.SetValue(null, Enum.Parse(distribution.FieldType, "GoG"));
                     verifier.GetField("vanillaExePath", Flags)!.SetValue(null,
                         Path.Combine(Directory.GetParent(content)!.FullName, "Terraria.exe"));
-                    Console.WriteLine($"[ImportedGame] Using validated Terraria resources: {content}");
+                    Console.WriteLine("[ImportedGame] Using validated Terraria resources: " + content);
                     return null;
                 }, required: true);
             }
@@ -258,7 +258,8 @@ public sealed class ImportedGameCompatibility : IDisposable
                 ApplyIosRuntimeAdapters(game, mainType);
             }
 
-            Console.WriteLine($"[ImportedGame] Installed {_hooks.Count} {(IsIosRuntime() ? "iOS" : "Android")} runtime adapters for {game.GetName().Version}.");
+            Console.WriteLine("[ImportedGame] Installed " + _hooks.Count.ToString() + " " +
+                (IsIosRuntime() ? "iOS" : "Android") + " runtime adapters for " + game.GetName().Version?.ToString() + ".");
         }
         catch
         {
@@ -310,7 +311,7 @@ public sealed class ImportedGameCompatibility : IDisposable
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[ImportedGame] Ignoring iOS MemoryTracking.Finish desktop probe failure: {ex.Message}");
+                Console.WriteLine("[ImportedGame] Ignoring iOS MemoryTracking.Finish desktop probe failure: " + ex.Message);
                 return null;
             }
         });
@@ -322,7 +323,7 @@ public sealed class ImportedGameCompatibility : IDisposable
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[ImportedGame] Ignoring iOS UIMemoryBar.RecalculateMemory desktop probe failure: {ex.Message}");
+                Console.WriteLine("[ImportedGame] Ignoring iOS UIMemoryBar.RecalculateMemory desktop probe failure: " + ex.Message);
                 return null;
             }
         });
@@ -482,7 +483,7 @@ public sealed class ImportedGameCompatibility : IDisposable
             if (!warned)
             {
                 warned = true;
-                Console.WriteLine($"[ImportedGame] Skipped iOS mapTarget edge shrink: {ex.Message}");
+                Console.WriteLine("[ImportedGame] Skipped iOS mapTarget edge shrink: " + ex.Message);
             }
         }
     }
@@ -548,10 +549,10 @@ public sealed class ImportedGameCompatibility : IDisposable
         {
             if (required)
             {
-                throw new NotSupportedException($"This tML version is missing Android adapter target {type}.{method}.");
+                throw new NotSupportedException("This tML version is missing Android adapter target " + type + "." + method + ".");
             }
 
-            Console.WriteLine($"[ImportedGame] Optional adapter unavailable: {type}.{method}");
+            Console.WriteLine("[ImportedGame] Optional adapter unavailable: " + type + "." + method);
             return;
         }
         _hooks.Add(new RuntimeMethodHook(target, intercept));

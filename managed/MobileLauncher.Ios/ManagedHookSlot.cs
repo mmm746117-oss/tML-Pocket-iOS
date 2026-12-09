@@ -94,7 +94,7 @@ public sealed class ManagedHookSlot
 
             if (slot._original is null)
             {
-                throw new InvalidOperationException($"ManagedHookSlot '{key}' is not bound.");
+                throw new InvalidOperationException("ManagedHookSlot '" + key + "' is not bound.");
             }
 
             slot.Change(hook, add: true);
@@ -155,9 +155,9 @@ public sealed class ManagedHookSlot
         }
 
         string message =
-            $"No-JIT mode: MonoModHooks.Add target '{fullKey}' is not prepared for managed hooking. " +
+            "No-JIT mode: MonoModHooks.Add target '" + fullKey + "' is not prepared for managed hooking. " +
             "Enable JIT (StikDebug/TrollStore) to run mods requiring arbitrary runtime detours.";
-        Console.Error.WriteLine($"[iOS No-JIT] {message}");
+        Console.Error.WriteLine("[iOS No-JIT] " + message);
         throw new PlatformNotSupportedException(message);
     }
 
@@ -188,7 +188,7 @@ public sealed class ManagedHookSlot
     {
         string target = orig is not null ? FormatKey(orig) : "<unknown>";
         throw new PlatformNotSupportedException(
-            $"[iOS compatibility] Unsupported IL hook (MonoModHooks.Modify) for {target}; original method unchanged.");
+            "[iOS compatibility] Unsupported IL hook (MonoModHooks.Modify) for " + target + "; original method unchanged.");
     }
 
     /// <summary>Adapts an arbitrary delegate to a compatible target delegate type when linking chains.</summary>
@@ -233,7 +233,7 @@ public sealed class ManagedHookSlot
             ? FormatTypeName(method.DeclaringType)
             : "<global>";
         string parameters = string.Join(",", method.GetParameters().Select(p => FormatTypeName(p.ParameterType)));
-        return $"{declaring}::{method.Name}({parameters})";
+        return declaring + "::" + method.Name + "(" + parameters + ")";
     }
 
     public static string FormatShortKey(MethodBase method)
@@ -242,7 +242,7 @@ public sealed class ManagedHookSlot
         string declaring = method.DeclaringType is not null
             ? FormatTypeName(method.DeclaringType)
             : "<global>";
-        return $"{declaring}::{method.Name}";
+        return declaring + "::" + method.Name;
     }
 
     private static string FormatTypeName(Type type)
@@ -266,7 +266,7 @@ public sealed class ManagedHookSlot
             var def = type.GetGenericTypeDefinition();
             string baseName = (def.FullName ?? def.Name).Replace('+', '/');
             string args = string.Join(",", type.GetGenericArguments().Select(FormatTypeName));
-            return $"{baseName}<{args}>";
+            return baseName + "<" + args + ">";
         }
         return (type.FullName ?? type.Name).Replace('+', '/');
     }

@@ -7,5 +7,6 @@
   <ItemGroup>
     <ProjectReference Include="../MobileLauncher.Bootstrap/MobileLauncher.Bootstrap.csproj" />
     <ProjectReference Include="../MobileLauncher.Ios/MobileLauncher.Ios.csproj" />
+    <ProjectReference Include="../MobileLauncher.Host/MobileLauncher.Host.csproj" />
   </ItemGroup>
 </Project>

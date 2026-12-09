@@ -15,7 +15,9 @@ internal static class IosPreparationFiles
             throw new InvalidOperationException("iOS game preparation requires the native library file inventory.");
         if (string.IsNullOrWhiteSpace(gameDirectory)) return [];
 
-        string root = Path.Combine(Path.GetFullPath(gameDirectory), "Libraries") + Path.DirectorySeparatorChar;
+        string separator = Path.DirectorySeparatorChar.ToString();
+        string root = Path.Combine(Path.GetFullPath(gameDirectory), "Libraries") + separator;
+        string referenceSegment = separator + "ref" + separator;
         supplied ??= ReadManagedLibraryFiles(root);
         var paths = new List<string>(supplied.Length);
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -25,7 +27,7 @@ internal static class IosPreparationFiles
             string fullPath = Path.GetFullPath(path);
             if (fullPath.StartsWith(root, StringComparison.Ordinal) &&
                 string.Equals(Path.GetExtension(fullPath), ".dll", StringComparison.OrdinalIgnoreCase) &&
-                !fullPath.Contains($"{Path.DirectorySeparatorChar}ref{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                !fullPath.Contains(referenceSegment, StringComparison.OrdinalIgnoreCase) &&
                 seen.Add(fullPath))
                 paths.Add(fullPath);
         }
@@ -42,7 +44,7 @@ internal static class IosPreparationFiles
         {
             int error = NativeRemoveCache(noJitRoot, name);
             if (error != 0)
-                throw new IOException($"Could not remove preparation cache '{name}' (native error {error}).");
+                throw new IOException("Could not remove preparation cache '" + name + "' (native error " + error.ToString() + ").");
             return;
         }
         Directory.Delete(Path.Combine(noJitRoot, name), recursive: true);
@@ -56,7 +58,7 @@ internal static class IosPreparationFiles
             {
                 int error = NativePruneCaches(noJitRoot, keepKey);
                 if (error != 0)
-                    Console.WriteLine($"[iOS preparation] Could not remove older preparation caches (native error {error}).");
+                    Console.WriteLine("[iOS preparation] Could not remove older preparation caches (native error " + error.ToString() + ").");
                 return;
             }
             PruneManagedCaches(noJitRoot, keepKey);

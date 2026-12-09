@@ -354,7 +354,9 @@ public static class IosNoJitBridge
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 
             Console.WriteLine(
-                $"[iOS WorldMem] clearWorld: tile={curW}x{curH} -> target={targetW}x{targetH} ({(long)targetW * targetH} tiles)");
+                "[iOS WorldMem] clearWorld: tile=" + curW.ToString() + "x" + curH.ToString() +
+                " -> target=" + targetW.ToString() + "x" + targetH.ToString() +
+                " (" + ((long)targetW * targetH).ToString() + " tiles)");
 
             if (curW != targetW || curH != targetH)
             {
@@ -372,7 +374,7 @@ public static class IosNoJitBridge
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[iOS WorldMem] OnBeforeClearWorld skipped: {ex.Message}");
+            Console.WriteLine("[iOS WorldMem] OnBeforeClearWorld skipped: " + ex.Message);
         }
     }
 
@@ -386,7 +388,7 @@ public static class IosNoJitBridge
 
     public static void LogIgnoredError(string site, Exception? exception)
     {
-        Console.WriteLine($"[iOS No-JIT] Ignoring desktop-only {site} failure: {exception?.Message}");
+        Console.WriteLine("[iOS No-JIT] Ignoring desktop-only " + site + " failure: " + exception?.Message);
     }
 
     public static void OnBeforeDrawToMap(object? mainInstance)
@@ -490,7 +492,7 @@ public static class IosNoJitBridge
             if (!_warnedMapShrink)
             {
                 _warnedMapShrink = true;
-                Console.WriteLine($"[iOS No-JIT] Skipped mapTarget edge shrink: {ex.Message}");
+                Console.WriteLine("[iOS No-JIT] Skipped mapTarget edge shrink: " + ex.Message);
             }
         }
     }

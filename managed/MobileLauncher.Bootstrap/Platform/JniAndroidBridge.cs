@@ -276,7 +276,7 @@ public sealed class JniAndroidBridge : IAndroidBridge
     {
         if (result != 0)
         {
-            throw new InvalidOperationException($"Android bridge failed to {operation} (native result {result}).");
+            throw new InvalidOperationException("Android bridge failed to " + operation + " (native result " + result.ToString() + ").");
         }
     }
 
