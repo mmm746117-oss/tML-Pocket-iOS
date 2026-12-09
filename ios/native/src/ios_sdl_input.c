@@ -58,6 +58,47 @@ SDL_DECLSPEC void TML_SDL_SendMouseWheel(float y)
     }
 }
 
+/* A visible in-game keyboard must not depend on SDL's hidden UIKit
+ * responder, SDL keyboard focus, or text_input_active. Push normal SDL events
+ * to the same window that receives gameplay input; sdl2-compat forwards them
+ * to FNA. Printable ASCII strings have static storage until consumed. */
+SDL_DECLSPEC bool TML_SDL_SendFallbackCharacter(int code)
+{
+    SDL_Window *window = tml_find_window();
+    if (!window || !((code >= 32 && code <= 126) || code == 8 || code == 13)) {
+        return false;
+    }
+    SDL_WindowID window_id = SDL_GetWindowID(window);
+    if (!window_id) {
+        return false;
+    }
+    SDL_Event event = {0};
+    if (code == 8 || code == 13) {
+        /* FNA translates these key-down events into TextInputEXT control
+         * characters. Queue both edges in order, without a second text event. */
+        event.type = SDL_EVENT_KEY_DOWN;
+        event.key.windowID = window_id;
+        event.key.scancode = code == 8 ? SDL_SCANCODE_BACKSPACE : SDL_SCANCODE_RETURN;
+        event.key.key = code == 8 ? SDLK_BACKSPACE : SDLK_RETURN;
+        event.key.down = true;
+        if (!SDL_PushEvent(&event)) {
+            return false;
+        }
+        event.type = SDL_EVENT_KEY_UP;
+        event.key.down = false;
+        event.common.timestamp = 0;
+        return SDL_PushEvent(&event);
+    }
+    static char characters[127][2];
+    characters[code][0] = (char)code;
+    event.type = SDL_EVENT_TEXT_INPUT;
+    event.text.windowID = window_id;
+    event.text.text = characters[code];
+    // SDL2 compatibility can disable text events when the system IME is hidden.
+    SDL_SetEventEnabled(SDL_EVENT_TEXT_INPUT, true);
+    return SDL_PushEvent(&event);
+}
+
 static void tml_set_pointer(unsigned source, TmlTouchPoint point)
 {
     if (point.valid) {

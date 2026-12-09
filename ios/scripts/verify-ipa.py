@@ -138,7 +138,7 @@ with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(sys.argv[1]) as ipa:
         need(re.search(r"\b_" + re.escape(symbol) + r"$", exports, re.MULTILINE),
              f"Missing native input export: {symbol}")
     sdl_exports = run("xcrun", "nm", "-gU", str(libs / "libSDL3.dylib"))
-    for symbol in ("TML_SDL_BeginTouchFrame", "tml_ios_sdl_text_input_focused",
+    for symbol in ("TML_SDL_BeginTouchFrame", "TML_SDL_SendFallbackCharacter", "tml_ios_sdl_text_input_focused",
                    "tml_ios_sdl_set_text_input_focused"):
         need(re.search(r"\b_" + re.escape(symbol) + r"$", sdl_exports, re.MULTILINE),
              f"Missing SDL input implementation: {symbol}")

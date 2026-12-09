@@ -27,6 +27,24 @@ typedef struct SDL_Window {
     bool relative;
 } SDL_Window;
 
+typedef uint32_t SDL_WindowID;
+#define SDL_EVENT_TEXT_INPUT 0x303
+#define SDL_EVENT_KEY_DOWN 0x300
+#define SDL_EVENT_KEY_UP 0x301
+#define SDL_SCANCODE_BACKSPACE 42
+#define SDL_SCANCODE_RETURN 40
+#define SDLK_BACKSPACE 8
+#define SDLK_RETURN 13
+typedef union SDL_Event {
+    uint32_t type;
+    struct { uint32_t type; uint64_t timestamp; } common;
+    struct { uint32_t type; uint64_t timestamp; SDL_WindowID windowID; const char *text; } text;
+    struct { uint32_t type; uint64_t timestamp; SDL_WindowID windowID; SDL_Scancode scancode; int key; bool down; } key;
+} SDL_Event;
+SDL_WindowID SDL_GetWindowID(SDL_Window *window);
+void SDL_SetEventEnabled(uint32_t type, bool enabled);
+bool SDL_PushEvent(SDL_Event *event);
+
 SDL_Window *SDL_GetKeyboardFocus(void);
 SDL_Window *SDL_GetMouseFocus(void);
 SDL_Window **SDL_GetWindows(int *count);

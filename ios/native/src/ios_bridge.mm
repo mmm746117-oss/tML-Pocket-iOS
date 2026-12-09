@@ -383,8 +383,26 @@ __attribute__((visibility("default"))) int tml_pocket_bridge_set_fullscreen(int 
     return 0;
 }
 
+// Invoked by the UIKit overlay on the game thread. Explicit fallback input
+// takes precedence over automatic native IME requests until the panel closes.
+__attribute__((visibility("default"))) void tml_ios_suspend_system_keyboard(void) {
+    auto apply = ^{
+        g_keyboard_request.cancel();
+        if (SDL_Window* window = find_active_sdl_window()) {
+            KeyboardUpdateScope updating;
+            SDL_StopTextInput(window);
+            tml_ios_sdl_set_text_input_focused(window, false);
+        }
+    };
+    if ([NSThread isMainThread]) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
 __attribute__((visibility("default"))) int tml_pocket_bridge_set_ime_visible(int visible) {
     auto apply = ^{
+        // Main.WritingText may flicker during focus changes; never tear down
+        // a manually opened in-game keyboard or start a competing responder.
+        if (tml_ios_fallback_keyboard_visible()) return;
         observe_keyboard_dismissal();
         apply_keyboard_request(g_keyboard_request.begin(visible != 0));
     };

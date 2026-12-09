@@ -4,6 +4,7 @@
  * remains a separate iOS qualification step. */
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include "../native/src/ios_sdl_input.c"
 
 enum EventKind { MOTION, BUTTON, KEY, WHEEL };
@@ -24,6 +25,24 @@ static float mouse_x;
 static float mouse_y;
 static TestEvent events[4096];
 static unsigned event_count;
+static SDL_Event queued_keyboard_events[64];
+static unsigned queued_keyboard_count;
+static bool text_event_enabled;
+static bool reject_keyboard_event;
+
+SDL_WindowID SDL_GetWindowID(SDL_Window *window) { return window ? 17 : 0; }
+void SDL_SetEventEnabled(uint32_t type, bool enabled)
+{
+    assert(type == SDL_EVENT_TEXT_INPUT);
+    text_event_enabled = enabled;
+}
+bool SDL_PushEvent(SDL_Event *event)
+{
+    if (reject_keyboard_event) return false;
+    assert(queued_keyboard_count < 64);
+    queued_keyboard_events[queued_keyboard_count++] = *event;
+    return true;
+}
 
 static void record(enum EventKind kind, int code, bool down, float x, float y)
 {
@@ -280,6 +299,43 @@ static void verify_bounded_queue_and_hardware(void)
     puts("PASS: bounded input queues converge to released and reset does not release hardware mouse");
 }
 
+static void verify_fallback_keyboard(void)
+{
+    reset();
+    queued_keyboard_count = 0;
+    text_event_enabled = false;
+    assert(TML_SDL_SendFallbackCharacter('A'));
+    assert(TML_SDL_SendFallbackCharacter('b'));
+    assert(TML_SDL_SendFallbackCharacter(8));
+    assert(TML_SDL_SendFallbackCharacter(' '));
+    assert(TML_SDL_SendFallbackCharacter('9'));
+    assert(TML_SDL_SendFallbackCharacter(13));
+    assert(text_event_enabled && queued_keyboard_count == 8);
+    assert(queued_keyboard_events[0].type == SDL_EVENT_TEXT_INPUT);
+    assert(queued_keyboard_events[0].text.windowID == 17);
+    assert(strcmp(queued_keyboard_events[0].text.text, "A") == 0);
+    assert(strcmp(queued_keyboard_events[1].text.text, "b") == 0);
+    assert(queued_keyboard_events[2].type == SDL_EVENT_KEY_DOWN);
+    assert(queued_keyboard_events[2].key.scancode == SDL_SCANCODE_BACKSPACE);
+    assert(queued_keyboard_events[2].key.down);
+    assert(queued_keyboard_events[3].type == SDL_EVENT_KEY_UP);
+    assert(!queued_keyboard_events[3].key.down);
+    assert(strcmp(queued_keyboard_events[4].text.text, " ") == 0);
+    assert(strcmp(queued_keyboard_events[5].text.text, "9") == 0);
+    assert(queued_keyboard_events[6].type == SDL_EVENT_KEY_DOWN);
+    assert(queued_keyboard_events[6].key.scancode == SDL_SCANCODE_RETURN);
+    assert(queued_keyboard_events[7].type == SDL_EVENT_KEY_UP);
+    assert(!TML_SDL_SendFallbackCharacter(0) && !TML_SDL_SendFallbackCharacter(127));
+    has_window = false;
+    assert(!TML_SDL_SendFallbackCharacter('x'));
+    has_window = true;
+    reject_keyboard_event = true;
+    assert(!TML_SDL_SendFallbackCharacter('x'));
+    reject_keyboard_event = false;
+    assert(queued_keyboard_count == 8);
+    puts("PASS: built-in keyboard events retain text, order, control edges and report failure without native IME");
+}
+
 int main(void)
 {
     verify_scaling();
@@ -288,6 +344,7 @@ int main(void)
     verify_key_taps_and_no_repeat();
     verify_cancellation();
     verify_bounded_queue_and_hardware();
+    verify_fallback_keyboard();
     puts("PASS: native touch input regression suite");
     return 0;
 }

@@ -105,6 +105,10 @@ void tml_ios_begin_touch_frame(void);
 
 // Toggle the software keyboard using its actual UIKit visibility/focus state.
 void tml_ios_toggle_keyboard(void);
+// The on-screen game keyboard is independent of the system IME.
+int tml_ios_fallback_keyboard_visible(void);
+void tml_ios_suspend_system_keyboard(void);
+int tml_pocket_bridge_set_ime_visible(int visible);
 
 #ifdef __cplusplus
 }
