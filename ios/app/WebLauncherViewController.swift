@@ -388,7 +388,11 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
 
         case "share", "gameDiagnostics.share", "crashReport.share", "crashReport.shareLatest", "crashReport.shareLauncher":
             let text = (params["text"] as? String) ?? state.fullDiagnosticReport()
-            let ac = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+            var items: [Any] = [text]
+            if method != "share", let crashReport = state.latestRuntimeCrashReport() {
+                items.append(crashReport)
+            }
+            let ac = UIActivityViewController(activityItems: items, applicationActivities: nil)
             ac.popoverPresentationController?.sourceView = view
             ac.popoverPresentationController?.sourceRect = toolsPill.frame
             present(ac, animated: true)

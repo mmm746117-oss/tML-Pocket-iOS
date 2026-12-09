@@ -310,10 +310,7 @@ public static class IosNoJitBridge
         EnsureRetinaMaxScreenBounds();
         HideStartupStatusOnce();
 
-        var gcInfo = GC.GetGCMemoryInfo();
-        Console.WriteLine(
-            $"[iOS No-JIT] Applied Main.LoadContent defaults " +
-            $"(heapMiB={gcInfo.HeapSizeBytes / (1024 * 1024)}, gcAvailMiB={gcInfo.TotalAvailableMemoryBytes / (1024 * 1024)}).");
+        Console.WriteLine("[iOS No-JIT] Applied Main.LoadContent defaults.");
     }
 
     /// <summary>
@@ -356,10 +353,8 @@ public static class IosNoJitBridge
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 
-            var gcInfo = GC.GetGCMemoryInfo();
             Console.WriteLine(
-                $"[iOS WorldMem] clearWorld: tile={curW}x{curH} -> target={targetW}x{targetH} ({(long)targetW * targetH} tiles), " +
-                $"heapMiB={gcInfo.HeapSizeBytes / (1024 * 1024)}, gcAvailMiB={gcInfo.TotalAvailableMemoryBytes / (1024 * 1024)}");
+                $"[iOS WorldMem] clearWorld: tile={curW}x{curH} -> target={targetW}x{targetH} ({(long)targetW * targetH} tiles)");
 
             if (curW != targetW || curH != targetH)
             {

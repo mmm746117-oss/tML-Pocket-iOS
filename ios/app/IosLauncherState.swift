@@ -117,6 +117,26 @@ final class IosLauncherState {
         return stateQueue.sync { logLines }
     }
 
+    private var runtimeCrashDirectory: URL {
+        docsDir.appendingPathComponent("Diagnostics/CoreCLR", isDirectory: true)
+    }
+
+    func latestRuntimeCrashReport() -> URL? {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        guard let files = FileManager.default.enumerator(at: runtimeCrashDirectory,
+                includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return nil }
+        var latest: (url: URL, modified: Date)?
+        for case let path as URL in files where path.lastPathComponent.hasSuffix(".crashreport.json") {
+            guard let values = try? path.resourceValues(forKeys: Set(keys)),
+                  values.isRegularFile == true, values.isSymbolicLink != true,
+                  let modified = values.contentModificationDate else { continue }
+            if latest.map({ modified > $0.modified }) ?? true {
+                latest = (path, modified)
+            }
+        }
+        return latest?.url
+    }
+
     func fullDiagnosticReport() -> String {
         let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "?"
         let debugged = tml_ios_is_jit_enabled() != 0 ? "set" : "clear"
@@ -1359,6 +1379,15 @@ final class IosLauncherState {
         let patches = enabledPatchIds()
 
         setenv("DOTNET_EnableWriteXorExecute", "1", 1)
+        let crashDirectory = runtimeCrashDirectory
+        do {
+            try FileManager.default.createDirectory(at: crashDirectory, withIntermediateDirectories: true)
+            setenv("DOTNET_CrashReportRootPath", crashDirectory.path, 1)
+            setenv("DOTNET_CrashReportMaxFileCount", "2", 1)
+            setenv("DOTNET_EnableCrashReportOnly", "1", 1)
+        } catch {
+            appendLog("[Launcher] Could not prepare the CoreCLR crash report directory: \(error.localizedDescription)")
+        }
         setenv("TML_RENDER_RESOLUTION_PERCENT", String(scalePct), 1)
         setenv("TML_FIXED_2400_1080", fixed1080p ? "1" : "0", 1)
 

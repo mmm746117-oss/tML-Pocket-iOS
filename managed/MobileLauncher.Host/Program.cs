@@ -147,26 +147,25 @@ int RunHost()
             Environment.SetEnvironmentVariable("TML_ANDROID_TERRARIA_ROOT", Directory.GetParent(contentRoot)?.FullName);
             IosCheckpoint("game-paths-validated");
         }
-
-        bool noJit = IsNoJitMode();
-        bool cecilPatch = UseIosCecilPatcher();
-        var gcInfo = GC.GetGCMemoryInfo();
-        Console.WriteLine(
-            $"[MobileLauncher.Host] Launching game: assembly={assemblyPath}, content={contentRoot}, " +
-            $"noJit={noJit}, cecilPatch={cecilPatch}, gcAvailMiB={gcInfo.TotalAvailableMemoryBytes / (1024 * 1024)}, " +
-            $"gcHardLimit={Environment.GetEnvironmentVariable("DOTNET_GCHeapHardLimit") ?? "<auto>"}");
-        Console.Out.Flush();
-        bridge.SetStartupStatus(
-            "正在进入游戏",
-            noJit ? "正在准备无 JIT 补丁缓存并加载 tModLoader…" : "正在加载 tModLoader (RyuJIT)，等待游戏画面…",
-            -1);
+        else
+        {
+            // The iOS launcher draws its startup overlay and records memory in native checkpoints.
+            var gcInfo = GC.GetGCMemoryInfo();
+            Console.WriteLine(
+                $"[MobileLauncher.Host] Launching game: assembly={assemblyPath}, content={contentRoot}, " +
+                $"noJit=False, cecilPatch=False, gcAvailMiB={gcInfo.TotalAvailableMemoryBytes / (1024 * 1024)}, " +
+                $"gcHardLimit={Environment.GetEnvironmentVariable("DOTNET_GCHeapHardLimit") ?? "<auto>"}");
+            Console.Out.Flush();
+            bridge.SetStartupStatus("正在进入游戏", "正在加载 tModLoader (RyuJIT)，等待游戏画面…", -1);
+        }
         if (isIos) IosCheckpoint("game-bootstrap");
         return new MobileLauncher.Bootstrap.GameBootstrap(bridge).LaunchManagedGame(assemblyPath, gameArgs);
     }
     catch (Exception exception)
     {
+        if (isIos) IosCheckpoint("game-startup-exception");
         Console.Error.WriteLine($"Imported tModLoader startup failed: {exception}");
-        bridge.SetStartupStatus("Startup failed", exception.ToString(), 0);
+        if (!isIos) bridge.SetStartupStatus("Startup failed", exception.ToString(), 0);
         return 1;
     }
 }

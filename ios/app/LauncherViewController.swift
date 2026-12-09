@@ -682,6 +682,9 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         if let latestReport = latestReport {
             items.append(latestReport)
         }
+        if let crashReport = sharedState.latestRuntimeCrashReport() {
+            items.append(crashReport)
+        }
         let ac = UIActivityViewController(activityItems: items, applicationActivities: nil)
         ac.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItems?.first
         present(ac, animated: true)
