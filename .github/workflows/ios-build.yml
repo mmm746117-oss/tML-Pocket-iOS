@@ -21,6 +21,10 @@ on:
         description: Update the shared ios-latest prerelease after qualification
         type: boolean
         default: false
+      jit_only:
+        description: "Build experimental clean RyuJIT-only overlay from pinned .NET source"
+        type: boolean
+        default: false
       fetch_tml_references:
         description: "Download official tModLoader release for compile-only Patches/Gameplay references"
         required: false
@@ -57,8 +61,29 @@ jobs:
     needs: changes
     if: needs.changes.outputs.build == 'true'
     uses: ./.github/workflows/ios-portable.yml
+  jit-only-overlay:
+    needs: changes
+    if: needs.changes.outputs.build == 'true' && ((github.event_name == 'pull_request' && github.head_ref == 'qualification/native-ios') || (github.event_name == 'workflow_dispatch' && inputs.jit_only))
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native runtime build prerequisites
+        run: brew install cmake ninja pkg-config
+      - name: Build clean JIT-only CoreCLR overlay
+        run: bash ios/scripts/build-jit-only-overlay.sh
+      - name: Upload pinned-source runtime candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: coreclr-ios-jit-only-overlay
+          path: build/jit-only/coreclr-ios-arm64-jit-only.tar.gz
+          if-no-files-found: error
+          retention-days: 14
   build-ios-ipa:
-    needs: portable
+    needs: [portable, jit-only-overlay]
+    if: ${{ always() && needs.portable.result == 'success' && (needs.jit-only-overlay.result == 'success' || needs.jit-only-overlay.result == 'skipped') }}
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 45
     permissions:
@@ -179,12 +204,24 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -Iios/tests/native-input-shims ios/tests/TouchInputTests.c -o "$RUNNER_TEMP/tml-touch-input-tests"
           "$RUNNER_TEMP/tml-touch-input-tests"
 
+      - name: Download clean JIT-only runtime candidate
+        if: needs.jit-only-overlay.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: coreclr-ios-jit-only-overlay
+          path: build/jit-only
+
       - name: Build unsigned iOS IPA
         env:
           IOS_BUILD_NUMBER: ${{ github.run_number }}
         shell: bash
         run: |
           chmod +x ios/scripts/fetch-ios-runtime.sh ios/scripts/build-ipa.sh
+          if [[ "${{ needs.jit-only-overlay.result }}" == "success" ]]; then
+            export IOS_CORECLR_JIT_KIND=jit-only
+            export IOS_CORECLR_JIT_TARBALL="$PWD/build/jit-only/coreclr-ios-arm64-jit-only.tar.gz"
+            test -s "$IOS_CORECLR_JIT_TARBALL"
+          fi
           bash ios/scripts/build-ipa.sh
 
       - name: Verify packaged launcher avoids interpreter formatting crash
@@ -251,7 +288,9 @@ jobs:
 
       - name: Name candidate IPA
         run: |
-          NAME="tMLPocket-iOS-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA::8}.ipa"
+          KIND=""
+          if [[ "${{ needs.jit-only-overlay.result }}" == "success" ]]; then KIND="-jit-only"; fi
+          NAME="tMLPocket-iOS-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA::8}${KIND}.ipa"
           cp build/ios/tMLPocket-ios-unsigned.ipa "build/ios/$NAME"
           echo "IPA_NAME=$NAME" >> "$GITHUB_ENV"
 
@@ -264,7 +303,7 @@ jobs:
           retention-days: 14
 
       - name: Publish ios-latest GitHub Pre-Release
-        if: ${{ inputs.publish && github.ref == 'refs/heads/main' }}
+        if: ${{ inputs.publish && github.ref == 'refs/heads/main' && needs.jit-only-overlay.result == 'skipped' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash

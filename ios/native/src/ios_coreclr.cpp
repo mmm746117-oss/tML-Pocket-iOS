@@ -376,7 +376,21 @@ bool preload_runtime_dylibs(const RuntimeLayout& runtime) {
     };
     if (!runtime.interpreter) {
         libs.push_back("libclrjit.dylib");
-        libs.push_back("libclrinterpreter.dylib");
+        // The clean JIT-only candidate is built without FEATURE_INTERPRETER.
+        // Older mixed overlays still require their matching interpreter module.
+        std::ifstream source(fs::path(runtime.bcl_directory).parent_path() / "runtime-source.txt");
+        std::string provenance;
+        std::getline(source, provenance);
+        const bool jit_only = provenance.rfind("JIT-only overlay ", 0) == 0;
+        startup_trace(jit_only ? "jit-overlay-kind=jit-only" : "jit-overlay-kind=mixed");
+        if (jit_only) {
+            if (fs::exists(fs::path(runtime.native_directory) / "libclrinterpreter.dylib")) {
+                set_error("JIT-only profile contains an unexpected interpreter library. Reinstall this build.");
+                return false;
+            }
+        } else {
+            libs.push_back("libclrinterpreter.dylib");
+        }
     }
     for (const char* name : libs) {
         // A different profile's copy may have the same basename. Never fall back

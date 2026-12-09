@@ -74,7 +74,10 @@ with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(sys.argv[1]) as ipa:
         manifest = json.loads((runtime_dir / "runtime-profile.json").read_text())
         need(manifest.get("schemaVersion") == 1 and manifest.get("flavor") == flavor,
              "Incorrect runtime profile manifest: " + flavor)
-        expected_source = "JIT overlay " if flavor == "jit" else "NuGet interpreter "
+        overlay_kind = manifest.get("jitOverlayKind", "mixed" if flavor == "jit" else None)
+        need(overlay_kind in ("mixed", "jit-only") if flavor == "jit" else overlay_kind is None,
+             "Invalid JIT overlay kind: " + flavor)
+        expected_source = ("JIT-only overlay " if overlay_kind == "jit-only" else "JIT overlay ") if flavor == "jit" else "NuGet interpreter "
         need((runtime_dir / "runtime-source.txt").read_text().strip() ==
              expected_source + manifest["runtimeVersion"], "Incorrect runtime provenance: " + flavor)
         need(bool(manifest.get("jitOverlaySha256")) == (flavor == "jit"),
@@ -86,8 +89,11 @@ with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(sys.argv[1]) as ipa:
             "libSystem.Globalization.Native.dylib", "libSystem.IO.Compression.Native.dylib",
             "libSystem.Net.Security.Native.dylib", "libSystem.Security.Cryptography.Native.Apple.dylib",
         }
-        if flavor == "jit":
+        if overlay_kind == "mixed":
             required_native.add("libclrinterpreter.dylib")
+        if overlay_kind == "jit-only":
+            need("libclrinterpreter.dylib" not in native and not (native_dir / "libclrinterpreter.dylib").exists(),
+                 "JIT-only candidate contains a separate interpreter")
         need(required_native <= set(native), "Incomplete runtime native profile: " + flavor)
         if flavor == "interpreter":
             need(set(native) == {path.name for path in native_dir.glob("*.dylib")},

@@ -64,6 +64,18 @@ cp -f "${OUT_DIR}/interpreter/native/"*.dylib "${OUT_DIR}/native/"
 cp -f "${OUT_DIR}/interpreter/bcl/"*.dll "${OUT_DIR}/bcl/"
 
 # Build the separate RyuJIT profile (the official profile is interpreter-only).
+# A JIT-only qualification artifact must come from the pinned-source build job.
+JIT_OVERLAY_KIND="${IOS_CORECLR_JIT_KIND:-mixed}"
+case "${JIT_OVERLAY_KIND}" in
+    mixed) ;;
+    jit-only)
+        [[ -n "${IOS_CORECLR_JIT_TARBALL:-}" && -s "${IOS_CORECLR_JIT_TARBALL}" ]] || {
+            echo "JIT-only qualification requires an explicit, existing overlay tarball" >&2
+            exit 1
+        }
+        ;;
+    *) echo "Unknown JIT overlay kind: ${JIT_OVERLAY_KIND}" >&2; exit 1 ;;
+esac
 JIT_OVERLAY_URL="${IOS_CORECLR_JIT_URL:-https://github.com/Khuraie/tML-Pocket-iOS/releases/download/coreclr-ios-jit-${RUNTIME_VERSION}/coreclr-ios-arm64-jit-${RUNTIME_VERSION}.tar.gz}"
 JIT_OVERLAY_TAR="${IOS_CORECLR_JIT_TARBALL:-${CACHE_DIR}/coreclr-ios-arm64-jit-${RUNTIME_VERSION}.tar.gz}"
 if [[ ! -f "${JIT_OVERLAY_TAR}" && -n "${JIT_OVERLAY_URL}" ]]; then
@@ -83,15 +95,28 @@ if [[ -f "${JIT_OVERLAY_TAR}" ]]; then
     fi
     OVERLAY_TMP="$(mktemp -d)"
     tar -xzf "${JIT_OVERLAY_TAR}" -C "${OVERLAY_TMP}"
-    for required in native/libcoreclr.dylib native/libclrjit.dylib \
-        native/libclrinterpreter.dylib bcl/System.Private.CoreLib.dll; do
+    for required in native/libcoreclr.dylib native/libclrjit.dylib bcl/System.Private.CoreLib.dll; do
         [[ -s "${OVERLAY_TMP}/${required}" ]] || { echo "JIT overlay is missing ${required}" >&2; exit 1; }
     done
+    if [[ "${JIT_OVERLAY_KIND}" == "jit-only" ]]; then
+        [[ ! -e "${OVERLAY_TMP}/native/libclrinterpreter.dylib" ]] || {
+            echo "JIT-only overlay unexpectedly contains a separate interpreter" >&2; exit 1;
+        }
+        rm -f "${OUT_DIR}/native/libclrinterpreter.dylib"
+    else
+        [[ -s "${OVERLAY_TMP}/native/libclrinterpreter.dylib" ]] || {
+            echo "Mixed JIT overlay is missing libclrinterpreter.dylib" >&2; exit 1;
+        }
+    fi
     cp -f "${OVERLAY_TMP}/native/"*.dylib "${OUT_DIR}/native/"
     cp -f "${OVERLAY_TMP}/bcl/"*.dll "${OUT_DIR}/bcl/"
     rm -rf "${OVERLAY_TMP}"
-    echo "JIT overlay ${RUNTIME_VERSION}" > "${OUT_DIR}/runtime-source.txt"
-    echo "[iOS Runtime] Applied RyuJIT + Interpreter CoreCLR overlay from ${JIT_OVERLAY_TAR}."
+    if [[ "${JIT_OVERLAY_KIND}" == "jit-only" ]]; then
+        echo "JIT-only overlay ${RUNTIME_VERSION}" > "${OUT_DIR}/runtime-source.txt"
+    else
+        echo "JIT overlay ${RUNTIME_VERSION}" > "${OUT_DIR}/runtime-source.txt"
+    fi
+    echo "[iOS Runtime] Applied ${JIT_OVERLAY_KIND} RyuJIT overlay from ${JIT_OVERLAY_TAR}."
 else
     echo "[iOS Runtime] ERROR: JIT overlay archive is missing." >&2
     exit 1
@@ -99,7 +124,7 @@ fi
 
 # Native hashes describe the source files before install-name changes/signing;
 # Mach-O UUIDs and BCL hashes are also checked in the final packaged IPA.
-python3 - "${OUT_DIR}" "${RUNTIME_VERSION}" "${NUPKG_SHA512}" "${JIT_OVERLAY_TAR}" <<'PY'
+python3 - "${OUT_DIR}" "${RUNTIME_VERSION}" "${NUPKG_SHA512}" "${JIT_OVERLAY_TAR}" "${JIT_OVERLAY_KIND}" <<'PY'
 import hashlib
 import json
 import struct
@@ -135,6 +160,7 @@ for flavor, directory in (("jit", root), ("interpreter", root / "interpreter")):
         "runtimeVersion": sys.argv[2],
         "nugetSha512": sys.argv[3],
         "jitOverlaySha256": overlay_digest if flavor == "jit" else None,
+        "jitOverlayKind": sys.argv[5] if flavor == "jit" else None,
         "native": {path.name: native_identity(path) for path in sorted((directory / "native").glob("*.dylib"))},
         "bcl": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((directory / "bcl").glob("*.dll"))},
     }

@@ -1,0 +1,7 @@
+# Force JIT cold-start qualification
+
+The previous mixed .NET 11.0.0 overlay stalls or faults inside coreclr_initialize on an authorized iPad process (SIGBUS in the recorded crash). It is not a proven game or asset issue. This experiment removes the interpreter component and custom CMake linkage modification from the JIT runtime build, using the same pinned dotnet/runtime v11.0.0 source (deae2e32bf0e018e09d64597b7c59b62b73bb3ce). The official interpreter profile is kept unchanged.
+
+The qualification/native-ios PR builds the JIT-only overlay on a separate macOS runner and packages it into a distinctly named IPA artifact. It never replaces the shared ios-latest release. Manual builds can opt in using jit_only. The legacy mixed profile remains available for comparison. No changes are made to iOS entitlements, W^X configuration, or debug authorization checks.
+
+Device acceptance: start a fresh guest through an authorized JIT-capable host, select Force JIT, and run the system test. Check the JIT-only overlay source and jit-overlay-kind=jit-only in Share Logs, successful coreclr_initialize return, managed runtime code-compiled=true, managed bridge/graphics/hooks tests, then launch tModLoader and exercise Calamity. If startup still fails, preserve the new cold-start trace and timestamp-matched crash report; do not classify the candidate as fixed. A CI build only qualifies packaging and host regressions, not iPad execution.

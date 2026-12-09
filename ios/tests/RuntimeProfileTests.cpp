@@ -191,6 +191,26 @@ int main() {
             require(trace.find("cold-start profile=interpreter") == std::string::npos,
                 "Latest cold startup trace was not isolated from previous profile");
         }
+        // The separately built JIT-only candidate must never preload an interpreter.
+        const auto runtimeSource = fs::path(bundle) / "runtime/runtime-source.txt";
+        std::ofstream(runtimeSource) << "JIT-only overlay 11.0.0\n";
+        verify_profile(bundle, 0, bundle + "/Frameworks", bundle + "/runtime/bcl");
+        require(std::find(loads.begin(), loads.end(), bundle + "/Frameworks/libclrinterpreter.dylib") == loads.end(),
+            "JIT-only candidate preloaded an interpreter library");
+        {
+            std::ifstream stream(jitTracePath);
+            const std::string trace((std::istreambuf_iterator<char>(stream)), {});
+            require(trace.find("jit-overlay-kind=jit-only") != std::string::npos,
+                "Clean JIT candidate provenance was not persisted");
+        }
+        fresh_process();
+        write_fixture(bundle + "/Frameworks/libclrinterpreter.dylib");
+        require(!ensure_coreclr_initialized(bundle, 0) && initializations == 0 && loads.empty(),
+            "JIT-only profile accepted a stray interpreter library");
+        fs::remove(bundle + "/Frameworks/libclrinterpreter.dylib");
+        fs::remove(runtimeSource);
+        verify_profile(bundle, 0, bundle + "/Frameworks", bundle + "/runtime/bcl");
+
         debugged = 0;
         fresh_process();
         require(tml_ios_initialized_interp_mode() == -1, "Cold process reported an initialized runtime");
