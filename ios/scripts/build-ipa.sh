@@ -196,6 +196,7 @@ while IFS= read -r -d '' dylib; do
 done < <(find "${APP_DIR}/Frameworks" -type f -name '*.dylib' -print0)
 
 echo "=== [5/6] Compiling Swift iOS application ==="
+# Keep the application inputs identical to the all-files device SDK typecheck.
 xcrun --sdk iphoneos swiftc \
     -target arm64-apple-ios15.0 \
     -sdk "${IOS_SDK}" \
@@ -209,16 +210,7 @@ xcrun --sdk iphoneos swiftc \
     -framework Foundation \
     -framework UniformTypeIdentifiers \
     -lterraria_converter -lcompression -lz \
-    "${REPO_ROOT}/ios/app/AppDelegate.swift" \
-    "${REPO_ROOT}/ios/app/IosLauncherState.swift" \
-    "${REPO_ROOT}/ios/app/MobileTerrariaPreparation.swift" \
-    "${REPO_ROOT}/ios/app/WebLauncherViewController.swift" \
-    "${REPO_ROOT}/ios/app/LauncherViewController.swift" \
-    "${REPO_ROOT}/ios/app/TmodHeader.swift" \
-    "${REPO_ROOT}/ios/app/SystemQualification.swift" \
-    "${REPO_ROOT}/ios/app/QualificationLog.swift" \
-    "${REPO_ROOT}/ios/app/ContentInventory.swift" \
-    "${REPO_ROOT}/ios/app/ZipExtractor.swift" \
+    "${REPO_ROOT}"/ios/app/*.swift \
     -o "${APP_DIR}/tMLPocket"
 
 cp "${TEST_DIR}/fixtures/deflated.zip" "${APP_DIR}/qualification.zip"
