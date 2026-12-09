@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -24,8 +23,9 @@ public sealed class TmlLoaderEntrypoint
         string LoadAssemblyPath,
         string? OverrideDirectory);
 
-    public void PrepareIosAssemblies(string assemblyPath, IAndroidBridge bridge)
+    public void PrepareIosAssemblies(string assemblyPath, IAndroidBridge bridge, Assembly iosSupportAssembly)
     {
+        ArgumentNullException.ThrowIfNull(iosSupportAssembly);
         if (!IsIosRuntime())
             throw new InvalidOperationException("The separate assembly preparation phase is only used on iOS.");
         if (Volatile.Read(ref _started) != 0)
@@ -46,10 +46,15 @@ public sealed class TmlLoaderEntrypoint
             IosCheckpoint("game-prepare-cecil");
             Console.WriteLine($"[MobileLauncher.Bootstrap] [1/4] Preparing iOS Cecil-patched assemblies (noJit={noJit})...");
             Console.Out.Flush();
-            IosCheckpoint("game-prepare-support-assembly");
-            iosAssembly = LoadIosSupportAssembly();
+            // The host already loaded and initialized this exact support assembly.
+            // Rediscovering it via GetAssemblies/GetName touches unrelated runtime metadata.
+            iosAssembly = iosSupportAssembly;
+            IosCheckpoint("game-prepare-support-reused");
+            IosCheckpoint("game-prepare-compatibility-directory");
+            string compatibilityDirectory = GetCompatibilityDirectory();
+            IosCheckpoint("game-prepare-call-patcher");
             (loadPath, overrideDirectory) = PrepareIosNoJit(
-                iosAssembly, sourcePath, GetCompatibilityDirectory(), bridge);
+                iosAssembly, sourcePath, compatibilityDirectory, bridge);
         }
 
         _iosPreparation = new IosAssemblyPreparation(sourcePath, noJit, useCecil,
@@ -123,19 +128,17 @@ public sealed class TmlLoaderEntrypoint
                     }
 
                     string simpleName = Path.GetFileNameWithoutExtension(companion);
-                    Assembly? existing = AssemblyLoadContext.Default.Assemblies.FirstOrDefault(
-                        a => string.Equals(a.GetName().Name, simpleName, StringComparison.OrdinalIgnoreCase));
-                    if (existing is not null)
+                    IosCheckpoint("game-load-companion-" + simpleName);
+                    // Bind only this name. The runtime reuses an existing assembly, or
+                    // GameAssemblyResolver supplies the prepared override when absent.
+                    // Loading a patched path directly can conflict with an already-loaded
+                    // assembly whose name/version match but whose MVID differs.
+                    Assembly companionAssembly = AssemblyLoadContext.Default.LoadFromAssemblyName(new AssemblyName(simpleName));
+                    if (!string.Equals(companionAssembly.Location, patchedCompanion, StringComparison.OrdinalIgnoreCase))
                     {
-                        if (!string.Equals(existing.Location, patchedCompanion, StringComparison.OrdinalIgnoreCase))
-                        {
-                            Console.WriteLine(
-                                $"[MobileLauncher.Bootstrap] Note: {simpleName} already loaded from '{existing.Location}'; skipping preload of '{patchedCompanion}'.");
-                        }
-                        continue;
+                        Console.WriteLine(
+                            $"[MobileLauncher.Bootstrap] Note: {simpleName} is loaded from '{companionAssembly.Location}'; prepared copy is '{patchedCompanion}'.");
                     }
-
-                    AssemblyLoadContext.Default.LoadFromAssemblyPath(patchedCompanion);
                 }
             }
 
@@ -272,50 +275,25 @@ public sealed class TmlLoaderEntrypoint
             $"platformServicesConfigured={servicesConfigured}");
     }
 
-    private static Assembly LoadIosSupportAssembly()
-    {
-        var loaded = AppDomain.CurrentDomain.GetAssemblies()
-            .FirstOrDefault(a => string.Equals(a.GetName().Name, "MobileLauncher.Ios", StringComparison.OrdinalIgnoreCase));
-        if (loaded is not null)
-        {
-            return loaded;
-        }
-
-        string path = Path.Combine(AppContext.BaseDirectory, "MobileLauncher.Ios.dll");
-        if (!File.Exists(path))
-        {
-            throw new BootstrapStageException(
-                BootstrapStage.Runtime,
-                $"MobileLauncher.Ios.dll is required for iOS No-JIT mode but was not found at {path}");
-        }
-
-        return AssemblyLoadContext.Default.LoadFromAssemblyPath(path);
-    }
-
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static (string PatchedTmlPath, string CacheDirectory) PrepareIosNoJit(
         Assembly iosAssembly,
         string originalAssemblyPath,
         string monoModPath,
         IAndroidBridge bridge)
     {
-        var elapsed = Stopwatch.StartNew();
-        void Report(string stage, string detail, int percent)
-        {
-            // Write the durable marker before entering either the native UI callback or Cecil.
-            IosCheckpoint("game-prepare-" + stage);
-            bridge.SetStartupStatus("Preparing tModLoader", detail, percent);
-            Console.WriteLine($"[iOS preparation +{elapsed.Elapsed.TotalSeconds:0.0}s] {detail}");
-            Console.Out.Flush();
-        }
-
         IosCheckpoint("game-prepare-resolve-patcher");
         var patcherType = iosAssembly.GetType("MobileLauncher.Ios.IosNoJitPatcher", throwOnError: true)!;
+        IosCheckpoint("game-prepare-resolve-method");
         var prepareMethod = patcherType.GetMethod("PrepareCachedAssemblies", BindingFlags.Public | BindingFlags.Static)!;
+        IosCheckpoint("game-prepare-progress-callback");
+        var reporter = new IosPreparationReporter(bridge);
+        var progress = new Action<string, string, int>(reporter.Report);
         IosCheckpoint("game-prepare-invoke-patcher");
         var result = prepareMethod.Invoke(null, new object?[]
         {
             originalAssemblyPath, bridge.CacheDirectory, monoModPath, null,
-            new Action<string, string, int>(Report)
+            progress
         })!;
         IosCheckpoint("game-prepare-read-result");
         string patchedTmlPath = (string)result.GetType().GetProperty("PatchedTmlPath")!.GetValue(result)!;
@@ -324,8 +302,21 @@ public sealed class TmlLoaderEntrypoint
         int appliedPatches = (int)result.GetType().GetProperty("AppliedPatches")!.GetValue(result)!;
 
         Console.WriteLine(
-            $"[MobileLauncher.Bootstrap] iOS assemblies prepared: cacheHit={cacheHit}, patches={appliedPatches}, elapsed={elapsed.Elapsed.TotalSeconds:0.0}s, dir={cacheDirectory}");
+            $"[MobileLauncher.Bootstrap] iOS assemblies prepared: cacheHit={cacheHit}, patches={appliedPatches}, dir={cacheDirectory}");
         return (patchedTmlPath, cacheDirectory);
+    }
+
+    private sealed class IosPreparationReporter(IAndroidBridge bridge)
+    {
+        public void Report(string stage, string detail, int percent)
+        {
+            // Native rows already contain timestamps. Progress must not depend on
+            // initializing Stopwatch or formatting a timer before the first marker.
+            IosCheckpoint("game-prepare-" + stage);
+            bridge.SetStartupStatus("Preparing tModLoader", detail, percent);
+            Console.WriteLine("[iOS preparation] " + detail);
+            Console.Out.Flush();
+        }
     }
 
     private static void ConfigureIosNoJit(

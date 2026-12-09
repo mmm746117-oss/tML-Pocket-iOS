@@ -36,6 +36,11 @@ jobs:
       - run: dotnet run --project managed/MobileLauncher.Ios.Tests -c Release
       - run: dotnet run --project managed/MobileLauncher.Bootstrap.Tests -c Release
       - run: dotnet run --project managed/MobileLauncher.Host.Tests -c Release
+      - name: Verify the real managed preparation handoff
+        run: |
+          mkdir -p build/preparation-tests
+          cc -std=c11 -Wall -Wextra -Werror -shared -fPIC managed/MobileLauncher.Preparation.Tests/checkpoint-shim.c -o build/preparation-tests/libcheckpoint-shim.so
+          dotnet run --project managed/MobileLauncher.Preparation.Tests -c Release -- --native-shim build/preparation-tests/libcheckpoint-shim.so
       - name: Verify native launch thread handoff
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pthread -Iios/tests/stubs -Iios/native/include ios/tests/RuntimeLaunchTests.cpp -ldl -o "$RUNNER_TEMP/tml-runtime-launch-tests"

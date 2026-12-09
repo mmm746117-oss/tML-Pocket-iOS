@@ -2,6 +2,16 @@
 
 The target is sustained local Calamity gameplay on an iPad Air 5. No physical world session, Calamity load, save/reload or performance measurement has been recorded. Begin device testing with [the batched checklist](TEST_MATRIX.md).
 
+## Build 31 support-assembly handoff follow-up
+
+The Build 31 device launch log confirms successful CoreCLR initialization, entry on the preparation worker, and validation of the selected game paths. Its last checkpoint is `game-prepare-support-assembly`; it does not reach `game-prepare-resolve-patcher`. No Cecil discovery, hashing, reading or patching is recorded in this attempt. The intervening code rediscovered the support assembly by enumerating loaded assemblies and reading their names, checked the compatibility directory, and initialized an optional stopwatch. The trace cannot identify which operation stalled or establish a specific runtime bug.
+
+The next candidate passes the exact `MobileLauncher.Ios` assembly already loaded and initialized by the host through the prepared-session handoff to the bootstrap. It removes that redundant global assembly lookup and stopwatch startup, and records separate boundaries around compatibility-path lookup, patcher type/method resolution and callback construction. Companion preloading also requests only the needed assembly name: the runtime can reuse an existing identity, or the installed resolver supplies its prepared copy. Loading a second patched path directly could conflict with an already loaded identity.
+
+Local validation passed the managed host build with no warnings, exact support-handle forwarding and failed-handoff recovery, and a new integration suite through the actual bootstrap reflection adapter and progress callback. Both a synthetic package and the checksum-verified official v2025.12.3.0 package completed cold and cached preparation on a worker. The official package received 56 patches; its installation-verifier instructions and imported source stayed unchanged. The test records real native checkpoint calls through a small host shim and confirms that preparation does not load game assemblies. Targeted companion resolution passed both already-loaded and new-override cases. Linux CI now runs this integration suite; the Apple build also runs it against the official release package.
+
+These host results do not reproduce the iOS interpreter or prove the device stall is resolved. The next device launch must pass `game-prepare-resolve-patcher`, complete preparation, and reach game entry. World rendering, persistence and Calamity remain open gates.
+
 ## Build 30 launch preparation follow-up
 
 The submitted iPadOS 26.6 launch log records successful CoreCLR initialization (`hr=0x00000000`, `host=1`), managed entry, and validation of the selected game paths. Its last checkpoint is `game-prepare-cecil`. The screenshot still says “Initializing CoreCLR” because the launch callback immediately entered synchronous assembly preparation on UIKit before the changed label could repaint. The log alone does not establish how long preparation ran or which Cecil operation stopped making progress. Older missing-package exceptions belong to earlier sessions.

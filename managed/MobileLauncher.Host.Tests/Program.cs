@@ -13,8 +13,9 @@ try
     string content = Path.Combine(root, "Content");
     Directory.CreateDirectory(content);
     var bridge = new TestBridge(Path.Combine(root, "files"), Path.Combine(root, "cache"));
+    var supportAssembly = typeof(PreparedIosGameSession).Assembly;
 
-    void Prepare(string source) => PreparedIosGameSession.Prepare(source, content, bridge, true, true);
+    void Prepare(string source) => PreparedIosGameSession.Prepare(source, content, bridge, true, true, supportAssembly);
     GameBootstrap Take(string source) => PreparedIosGameSession.Take(source, content, bridge, true, true);
     void AssertNoPending(string description) => Expect<InvalidOperationException>(() => Take(sourceA), description);
 
@@ -61,20 +62,32 @@ try
     Prepare(sourceA);
     PreparedIosGameSession.Discard();
     AssertNoPending("Discard removes a completed preparation");
+
+    Prepare(sourceA);
+    int callsBeforeMissingSupport = GameBootstrap.PreparationCalls;
+    Expect<ArgumentNullException>(() => PreparedIosGameSession.Prepare(sourceB, content, bridge, true, true, null!),
+        "Preparation requires the previously loaded support assembly");
+    Assert(GameBootstrap.PreparationCalls == callsBeforeMissingSupport, "Missing support cannot enter bootstrap preparation");
+    AssertNoPending("Missing support must not retain the previous prepared game");
     Console.WriteLine("[PASS] Failure and explicit discard prevent stale game reuse; preparation can recover");
 
     // Consume only at the end: the production protocol intentionally has no
     // reset switch once game code may have entered the CoreCLR process.
     Prepare(sourceA);
-    Prepare(sourceB);
+    var replacementSupport = typeof(string).Assembly;
+    Assert(!ReferenceEquals(supportAssembly, replacementSupport), "Test inputs require distinct support handles");
+    PreparedIosGameSession.Prepare(sourceB, content, bridge, true, true, replacementSupport);
     int callsBeforeTake = GameBootstrap.PreparationCalls;
     GameBootstrap prepared = Take(sourceB);
     Assert(prepared.PreparedPath == sourceB, "The second selection replaces the first");
     Assert(ReferenceEquals(prepared.AndroidBridge, bridge), "The prepared bootstrap instance and bridge are retained");
+    Assert(ReferenceEquals(prepared.IosSupportAssembly, replacementSupport),
+        "The exact supplied support assembly must reach bootstrap without rediscovery or fallback");
     Assert(GameBootstrap.PreparationCalls == callsBeforeTake, "Taking the game does not prepare it a second time");
     Expect<InvalidOperationException>(() => Take(sourceB), "Completed handoff is single use");
     Expect<InvalidOperationException>(() => Prepare(sourceA), "A process that entered the game cannot prepare another launch");
     Console.WriteLine("[PASS] Matching handoff retains preparation once and blocks subsequent game entry");
+    Console.WriteLine("[PASS] The exact injected support assembly is retained through preparation and handoff");
     Console.WriteLine("ALL iOS GAME HANDOFF TESTS PASSED.");
     return 0;
 }

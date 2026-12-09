@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>MobileLauncher.Preparation.Tests</AssemblyName>
+    <RootNamespace>MobileLauncher.Preparation.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../MobileLauncher.Bootstrap/MobileLauncher.Bootstrap.csproj" />
+    <ProjectReference Include="../MobileLauncher.Ios/MobileLauncher.Ios.csproj" />
+  </ItemGroup>
+</Project>

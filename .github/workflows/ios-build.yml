@@ -7,6 +7,8 @@ on:
       - 'ios/native/**'
       - 'ios/scripts/**'
       - 'ios/tests/**'
+      - 'managed/**'
+      - '.github/workflows/ios-portable.yml'
       - '.github/workflows/ios-build.yml'
   workflow_dispatch:
     inputs:
@@ -145,6 +147,13 @@ jobs:
       - name: Verify release preparation and original installation verifier
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.fetch_tml_references != false }}
         run: dotnet run --project managed/MobileLauncher.Ios.Tests -c Release -- --release-assembly build/game-references/tModLoader.dll
+
+      - name: Verify the real launcher preparation path with the release package
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.fetch_tml_references != false }}
+        run: |
+          mkdir -p build/preparation-tests
+          cc -std=c11 -Wall -Wextra -Werror -dynamiclib managed/MobileLauncher.Preparation.Tests/checkpoint-shim.c -o build/preparation-tests/libcheckpoint-shim.dylib
+          dotnet run --project managed/MobileLauncher.Preparation.Tests -c Release -- --native-shim build/preparation-tests/libcheckpoint-shim.dylib --release-assembly build/game-references/tModLoader.dll
 
       - name: Build unsigned iOS IPA
         env:

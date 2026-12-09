@@ -1,3 +1,4 @@
+using System.Reflection;
 using MobileLauncher.Bootstrap;
 using MobileLauncher.Bootstrap.Platform;
 
@@ -31,7 +32,7 @@ internal static class PreparedIosGameSession
     private sealed record PendingGame(GameIdentity Identity, GameBootstrap Bootstrap);
 
     public static void Prepare(string assemblyPath, string contentRoot,
-        IAndroidBridge bridge, bool noJit, bool useCecil)
+        IAndroidBridge bridge, bool noJit, bool useCecil, Assembly iosSupportAssembly)
     {
         lock (Sync)
         {
@@ -45,9 +46,10 @@ internal static class PreparedIosGameSession
 
         try
         {
+            ArgumentNullException.ThrowIfNull(iosSupportAssembly);
             var identity = GameIdentity.Capture(assemblyPath, contentRoot, bridge, noJit, useCecil);
             var bootstrap = new GameBootstrap(bridge);
-            bootstrap.PrepareIosManagedGame(identity.AssemblyPath);
+            bootstrap.PrepareIosManagedGame(identity.AssemblyPath, iosSupportAssembly);
             if (identity != GameIdentity.Capture(assemblyPath, contentRoot, bridge, noJit, useCecil))
                 throw new IOException("The selected game changed during preparation. Prepare it again.");
 

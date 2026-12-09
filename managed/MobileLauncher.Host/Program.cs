@@ -156,8 +156,10 @@ int RunHost()
             IosCheckpoint("game-paths-validated");
             if (isGamePreparation)
             {
+                if (iosAssembly is null)
+                    throw new FileNotFoundException("MobileLauncher.Ios.dll is missing. The iOS support assembly must be loaded before preparing tModLoader.");
                 IosCheckpoint("game-preparation-worker");
-                PreparedIosGameSession.Prepare(assemblyPath, contentRoot, bridge, IsNoJitMode(), UseIosCecilPatcher());
+                PreparedIosGameSession.Prepare(assemblyPath, contentRoot, bridge, IsNoJitMode(), UseIosCecilPatcher(), iosAssembly);
                 IosCheckpoint("game-preparation-stored");
                 return 0;
             }

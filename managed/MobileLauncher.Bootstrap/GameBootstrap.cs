@@ -1,3 +1,4 @@
+using System.Reflection;
 using MobileLauncher.Bootstrap.Platform;
 using MobileLauncher.Bootstrap.Runtime;
 
@@ -16,10 +17,11 @@ public sealed class GameBootstrap
 
     // Filesystem and Cecil preparation is safe on a worker after CoreCLR startup.
     // Keep this instance for LaunchManagedGame so the UI thread does not repeat it.
-    public void PrepareIosManagedGame(string assemblyPath)
+    public void PrepareIosManagedGame(string assemblyPath, Assembly iosSupportAssembly)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(assemblyPath);
-        _entrypoint.PrepareIosAssemblies(assemblyPath, AndroidBridge);
+        ArgumentNullException.ThrowIfNull(iosSupportAssembly);
+        _entrypoint.PrepareIosAssemblies(assemblyPath, AndroidBridge, iosSupportAssembly);
     }
 
     public int LaunchManagedGame(string assemblyPath, string[] arguments)
