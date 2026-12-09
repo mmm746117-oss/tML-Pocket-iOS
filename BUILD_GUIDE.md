@@ -25,7 +25,7 @@ npm --prefix ui/launcher run build -- --mode ios
 
 On iPad, tap **Import IPA** on Home and select your Terraria Mobile 1.4.4.9 IPA for Build 993. The importer also accepts a ZIP that retains the original `Payload` layout. It prepares sound effects, artwork, fonts, and music locally. **Resume IPA import** uses the original streams saved by older builds. **Cancel import** discards staging and preserves previously prepared files.
 
-The output stays in `Documents/Imports/TerrariaMobile`. Find image and font XNBs and coverage in `artwork/`. Check `music/music.json` for the numbered music cues or missing tracks. These files are preparation output. A game launch still requires complete compatible content and supported installation verification. Keep the output private.
+The output stays in `Documents/Imports/TerrariaMobile`. Find image and font XNBs and coverage in `artwork/`. Check `music/music.json` for the numbered music cues or missing tracks. `game-files/content.json` lists any remaining reference gaps. Once all reference files pass preflight, `game-files/Content` contains links to those assets. Gameplay still requires supported installation verification and a qualified device launch. Keep these files private.
 
 Place owned `data.unity3d` and `resources.resource` into a disposable working directory outside the repository. Use the host converter build above. The Unity inspector writes unpacked scratch files to that directory. Keep the original exports separately.
 

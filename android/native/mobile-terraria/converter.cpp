@@ -538,6 +538,41 @@ bool isMinimapZoomButton(std::string_view path)
         (path.ends_with("/MinimapButton_ZoomIn.xnb") || path.ends_with("/MinimapButton_ZoomOut.xnb"));
 }
 
+Image adaptMobileUiTexture(const Required &item, Image image)
+{
+    if (item.path == "Images/UI/Sunflower_Loading.xnb" && item.width == 52 &&
+        item.height == 1007 && image.height != item.height)
+        image = repackSunflower(image);
+    if (item.width == 22 && item.height == 22 && image.width == 32 && image.height == 32 &&
+        (item.path == "Images/UI/ButtonCloudActive.xnb" || item.path == "Images/UI/ButtonCloudInactive.xnb" ||
+         item.path == "Images/UI/ButtonFavoriteActive.xnb" || item.path == "Images/UI/ButtonFavoriteInactive.xnb"))
+        image = fitIcon(image, item.width, item.height);
+    if (image.width != item.width || image.height != item.height) {
+        const std::string_view path = item.path;
+        if (isMapModeIcon(path) || isMinimapZoomButton(path) ||
+            std::ranges::find(uiIconAliases, path, &AtlasHashAlias::desktopPath) != std::end(uiIconAliases)) {
+            image = fitIcon(image, item.width, item.height);
+        } else if (isPanel(path) && image.width == 32 && image.height == 32) {
+            image = fitSlices(image, item.width, item.height,
+                {8, 8, 24, 24}, {8, 8, item.width - 8, item.height - 8});
+        } else if (path.starts_with("Images/UI/Bestiary/Stat_") && image.width == 32 && image.height == 32 &&
+            item.height == 31 && (item.width == 47 || item.width == 96)) {
+            image = fitBestiaryStat(image, item.width, item.height);
+        } else if (path == "Images/UI/Bestiary/Portrait_Front.xnb" && image.width == 16 && image.height == 16 &&
+            item.width == 193 && item.height == 112) {
+            image = fitSlices(image, item.width, item.height,
+                {4, 4, 12, 12}, {4, 4, item.width - 4, item.height - 4});
+        } else if (path.starts_with("Images/UI/Minimap/") && path.ends_with("/MinimapFrame.xnb") &&
+            image.width == 272 && image.height == 180) {
+            const auto theme = path.substr(18, path.find('/', 18) - 18);
+            const auto layout = std::ranges::find(minimapLayouts, theme, &MinimapLayout::name);
+            require(layout != std::end(minimapLayouts), "Unknown minimap theme");
+            image = fitSlices(image, item.width, item.height, layout->mobileOpening, layout->targetOpening);
+        }
+    }
+    return image;
+}
+
 // Verified against the decoded 2026.09.3.1 profile textures. The checksums cover
 // the complete premultiplied RGBA canvas, including transparent sprite padding.
 struct CanvasAdjustment {
@@ -650,22 +685,89 @@ struct ImageMatch {
     const Region *region = nullptr;
     bool sawName = false;
     bool ambiguous = false;
+    bool alias = false;
 };
 
-ImageMatch exactAtlasMatch(const UnityResources &unity, const Regions &regions,
-    const Required &item, uint32_t id)
+ImageMatch atlasMatch(const UnityResources &unity, const Regions &regions,
+    const Required &item, uint32_t id, bool exactDimensions)
 {
     ImageMatch match;
     const auto found = regions.find(id);
     if (found == regions.end()) return match;
     match.sawName = true;
     for (const auto &region : found->second) {
-        if (!unity.assets.contains(region.sheet) || region.width * region.divisor != item.width ||
-                region.height * region.divisor != item.height) continue;
+        const auto sheet = unity.assets.find(region.sheet);
+        if (sheet == unity.assets.end() || sheet->second.type != UnityAsset::Texture) continue;
+        if (exactDimensions && (region.width * region.divisor != item.width ||
+                region.height * region.divisor != item.height)) continue;
         if (match.region) return {nullptr, true, true};
         match.region = &region;
     }
     return match;
+}
+
+ImageMatch findIosAtlasMatch(const UnityResources &unity, const Regions &regions,
+    const Required &item, bool exactDimensions)
+{
+    const auto relative = fs::path(item.path.substr(7)).replace_extension(".png");
+    std::vector<std::pair<uint32_t, bool>> ids{{key(relative.generic_string()), false}};
+    if (relative.has_parent_path()) ids.emplace_back(key(relative.filename().string()), false);
+    if (const auto alias = std::ranges::find(atlasAliases, item.path, &AtlasAlias::desktopPath);
+        alias != std::end(atlasAliases)) {
+        ids.emplace_back(key(std::string(alias->mobilePath)), true);
+        const fs::path name(alias->mobilePath);
+        if (name.has_parent_path()) ids.emplace_back(key(name.filename().string()), true);
+    }
+    for (const auto aliases : {std::span<const AtlasHashAlias>(atlasHashAliases), std::span<const AtlasHashAlias>(uiIconAliases)}) {
+        if (const auto alias = std::ranges::find(aliases, item.path, &AtlasHashAlias::desktopPath);
+            alias != aliases.end()) ids.emplace_back(alias->spriteHash, true);
+    }
+    if (isMapModeIcon(item.path)) {
+        const int state = item.path[11] - '0';
+        if (state % 4 == 0) ids.emplace_back(0x80987346, true);
+        if (state % 4 == 2) ids.emplace_back(state < 4 ? 0xd2a2c6bb : 0xd2d1d2bc, true);
+    }
+
+    ImageMatch result;
+    for (const auto &[id, alias] : ids) {
+        const auto match = atlasMatch(unity, regions, item, id, exactDimensions);
+        if (match.region || match.ambiguous) return {match.region, true, match.ambiguous, alias};
+        result.sawName |= match.sawName;
+    }
+    return result;
+}
+
+int nearestPowerOfTwo(int dimension)
+{
+    const auto lower = static_cast<int>(std::bit_floor(static_cast<unsigned>(dimension)));
+    return dimension - lower < 2 * lower - dimension ? lower : 2 * lower;
+}
+
+Image adaptIosTexture(const Required &item, Image image)
+{
+    const auto name = std::string_view(item.path);
+    constexpr std::string_view gorePrefix = "Images/Gore_", extension = ".xnb";
+    int gore = 0;
+    if (name.starts_with(gorePrefix) && name.ends_with(extension)) {
+        const auto number = name.substr(gorePrefix.size(), name.size() - gorePrefix.size() - extension.size());
+        const auto parsed = std::from_chars(number.data(), number.data() + number.size(), gore);
+        if (parsed.ec != std::errc{} || parsed.ptr != number.data() + number.size()) gore = 0;
+    }
+    // Build 993's affected sprites already have power-of-two dimensions.
+    // Bring them to desktop dimensions using the mobile pixels.
+    if (((gore >= 1288 && gore <= 1382) || name == "Images/Projectile_1012.xnb") &&
+        image.width == nearestPowerOfTwo(item.width) && image.height == nearestPowerOfTwo(item.height)) {
+        Image result(item.width, item.height);
+        for (int y = 0; y < result.height; ++y) {
+            for (int x = 0; x < result.width; ++x) {
+                const int sx = (2 * x + 1) * image.width / (2 * result.width);
+                const int sy = (2 * y + 1) * image.height / (2 * result.height);
+                std::copy_n(image.rgba.data() + image.offset(sx, sy), 4, result.rgba.data() + result.offset(x, y));
+            }
+        }
+        return result;
+    }
+    return adaptMobileUiTexture(item, std::move(image));
 }
 }
 
@@ -701,11 +803,11 @@ int tml_prepare_ios_art(const char *workspace, const char *layout, const char *o
         require(fs::space(output).available >= estimatedBytes, "Insufficient storage after unpacking Unity resources");
         const auto regions = readAtlasRegions(unity);
 
-        struct Work { const Required *item; const Region *region; bool alias; };
+        struct Work { const Required *item; const Region *region; bool alias; bool layout; };
         std::map<std::string, std::vector<Work>> sheets;
         auto coverage = outputFile(destination / "image-coverage.tsv");
         coverage << "Path\tStatus\n";
-        int done = 0, direct = 0, atlas = 0, aliases = 0, unresolved = 0;
+        int done = 0, direct = 0, atlas = 0, aliases = 0, layouts = 0, unresolved = 0;
         const int total = static_cast<int>(required.size());
         auto mark = [&](const Required &item, const char *status) {
             coverage << item.path << '\t' << status << '\n';
@@ -713,6 +815,18 @@ int tml_prepare_ios_art(const char *workspace, const char *layout, const char *o
         };
         const auto saveImage = [&](const Required &item, Image image) {
             writeXnb(destination / item.path, textureReaders, texturePayload(std::move(image)), false);
+        };
+        const auto saveAdapted = [&](const Required &item, Image image) {
+            try {
+                image = adaptIosTexture(item, std::move(image));
+            } catch (const std::runtime_error &) {
+                return false;
+            }
+            if (image.width != item.width || image.height != item.height) return false;
+            saveImage(item, std::move(image));
+            ++layouts;
+            mark(item, "mobile-layout");
+            return true;
         };
 
         for (const auto &item : required) {
@@ -730,24 +844,25 @@ int tml_prepare_ios_art(const char *workspace, const char *layout, const char *o
                 }
                 sawName = true;
             }
-            const auto relative = fs::path(item.path.substr(7)).replace_extension(".png");
-            auto match = exactAtlasMatch(unity, regions, item, key(relative.generic_string()));
-            sawName |= match.sawName;
-            if (!match.region && !match.ambiguous && relative.has_parent_path()) {
-                match = exactAtlasMatch(unity, regions, item, key(relative.filename().string()));
-                sawName |= match.sawName;
-            }
-            bool alternate = false;
-            if (!match.region && !match.ambiguous) {
-                if (const auto found = std::ranges::find(atlasAliases, item.path, &AtlasAlias::desktopPath);
-                    found != std::end(atlasAliases)) {
-                    match = exactAtlasMatch(unity, regions, item, key(std::string(found->mobilePath)));
-                    alternate = match.region != nullptr;
-                    sawName |= match.sawName;
+            if (isMapModeIcon(item.path)) {
+                const int state = (item.path[11] - '0') % 4;
+                const auto icon = state == 1 ? "content/images/ui/minimapdefault/hideminimap"
+                    : state == 3 ? "content/images/ui/minimapdefault/showminimap" : "";
+                if (const auto asset = unity.assets.find(icon);
+                    asset != unity.assets.end() && asset->second.type == UnityAsset::Texture) {
+                    if (saveAdapted(item, loadAtlas(unity, icon))) continue;
+                    sawName = true;
                 }
             }
+            auto match = findIosAtlasMatch(unity, regions, item, true);
+            sawName |= match.sawName;
+            const bool layout = !match.region && !match.ambiguous;
+            if (layout) {
+                match = findIosAtlasMatch(unity, regions, item, false);
+                sawName |= match.sawName;
+            }
             if (match.region) {
-                sheets[match.region->sheet].push_back(Work{&item, match.region, alternate});
+                sheets[match.region->sheet].push_back(Work{&item, match.region, match.alias, layout});
             } else {
                 ++unresolved;
                 mark(item, match.ambiguous ? "ambiguous" : sawName ? "dimensions-or-sheet" : "missing");
@@ -758,7 +873,15 @@ int tml_prepare_ios_art(const char *workspace, const char *layout, const char *o
             const auto sheet = loadAtlas(unity, path);
             unity.releaseResidentPages();
             for (const auto &job : jobs) {
-                saveImage(*job.item, unpackSprite(sheet, *job.region));
+                auto image = unpackSprite(sheet, *job.region);
+                if (job.layout) {
+                    if (!saveAdapted(*job.item, std::move(image))) {
+                        ++unresolved;
+                        mark(*job.item, "unsupported-layout");
+                    }
+                    continue;
+                }
+                saveImage(*job.item, std::move(image));
                 if (job.alias) ++aliases;
                 else ++atlas;
                 mark(*job.item, job.alias ? "named-atlas-alias" : "atlas");
@@ -774,10 +897,10 @@ int tml_prepare_ios_art(const char *workspace, const char *layout, const char *o
             writeXnb(destination / target, fontReaders, fontPayload(unity, mobileResourcePath(target)), false);
         }
         notify("fonts", static_cast<int>(fonts.size()), static_cast<int>(fonts.size()));
-        const auto report = "{\"profile\":\"ios-build993\",\"status\":\"partial\",\"referenceImages\":" +
+        const auto report = "{\"profile\":\"ios-build993\",\"artworkRevision\":2,\"status\":\"partial\",\"referenceImages\":" +
             std::to_string(total) + ",\"directImages\":" + std::to_string(direct) + ",\"atlasImages\":" +
             std::to_string(atlas) + ",\"namedAtlasAliases\":" + std::to_string(aliases) +
-            ",\"unresolvedImages\":" + std::to_string(unresolved) + ",\"fonts\":" +
+            ",\"adaptedImages\":" + std::to_string(layouts) + ",\"unresolvedImages\":" + std::to_string(unresolved) + ",\"fonts\":" +
             std::to_string(fonts.size()) + ",\"desktopContentPublished\":false}\n";
         save(destination / "artwork.json", View(reinterpret_cast<const uint8_t *>(report.data()), report.size()));
         return 0;
@@ -931,37 +1054,7 @@ std::string convert(const fs::path &workspace, const fs::path &output, const Pro
         const auto asset = unity.assets.find(mobile);
         try {
             if (item.path.starts_with("Images/")) {
-                auto image = texture(item, asset);
-                if (item.path == "Images/UI/Sunflower_Loading.xnb" && item.width == 52 &&
-                    item.height == 1007 && image.height != item.height)
-                    image = repackSunflower(image);
-                if (item.width == 22 && item.height == 22 && image.width == 32 && image.height == 32 &&
-                    (item.path == "Images/UI/ButtonCloudActive.xnb" || item.path == "Images/UI/ButtonCloudInactive.xnb" ||
-                     item.path == "Images/UI/ButtonFavoriteActive.xnb" || item.path == "Images/UI/ButtonFavoriteInactive.xnb"))
-                    image = fitIcon(image, item.width, item.height);
-                if (image.width != item.width || image.height != item.height) {
-                    const std::string_view path = item.path;
-                    if (isMapModeIcon(path) || isMinimapZoomButton(path) ||
-                        std::ranges::find(uiIconAliases, path, &AtlasHashAlias::desktopPath) != std::end(uiIconAliases)) {
-                        image = fitIcon(image, item.width, item.height);
-                    } else if (isPanel(path) && image.width == 32 && image.height == 32) {
-                        image = fitSlices(image, item.width, item.height,
-                            {8, 8, 24, 24}, {8, 8, item.width - 8, item.height - 8});
-                    } else if (path.starts_with("Images/UI/Bestiary/Stat_") && image.width == 32 && image.height == 32 &&
-                        item.height == 31 && (item.width == 47 || item.width == 96)) {
-                        image = fitBestiaryStat(image, item.width, item.height);
-                    } else if (path == "Images/UI/Bestiary/Portrait_Front.xnb" && image.width == 16 && image.height == 16 &&
-                        item.width == 193 && item.height == 112) {
-                        image = fitSlices(image, item.width, item.height,
-                            {4, 4, 12, 12}, {4, 4, item.width - 4, item.height - 4});
-                    } else if (path.starts_with("Images/UI/Minimap/") && path.ends_with("/MinimapFrame.xnb") &&
-                        image.width == 272 && image.height == 180) {
-                        const auto theme = path.substr(18, path.find('/', 18) - 18);
-                        const auto layout = std::ranges::find(minimapLayouts, theme, &MinimapLayout::name);
-                        require(layout != std::end(minimapLayouts), "Unknown minimap theme");
-                        image = fitSlices(image, item.width, item.height, layout->mobileOpening, layout->targetOpening);
-                    }
-                }
+                auto image = adaptMobileUiTexture(item, texture(item, asset));
                 const auto payload = image.width == item.width && image.height == item.height
                     ? texturePayload(std::move(image))
                     : adjustedTexture(item, image);

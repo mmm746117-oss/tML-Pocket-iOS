@@ -128,6 +128,8 @@ export interface NativeSnapshot {
   mobileMusicChecked?: boolean;
   mobileMusicTracks?: number;
   mobileMissingMusicTracks?: number;
+  mobileContentPrepared?: boolean;
+  mobileContentChecked?: boolean;
   installedVersions?: NativeInstalledVersion[];
   instances?: NativeInstance[];
   activeInstance?: string;

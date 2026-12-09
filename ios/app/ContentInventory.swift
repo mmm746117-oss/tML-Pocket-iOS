@@ -52,6 +52,50 @@ enum ContentInventory {
 }
 
 extension ContentInventory {
+    static func stagePreparedMobile(artwork: URL, music: URL, sounds: URL, at destination: URL,
+                                    paths: [String], cancelled: () -> Bool) throws {
+        guard !paths.isEmpty else { throw ZipExtractor.ZipError.invalidArchive("Content inventory unavailable") }
+        var inputs: [(source: URL, path: String)] = []
+        var missing: [String] = []
+        for path in paths {
+            if cancelled() { throw ZipExtractor.ZipError.cancelled }
+            let root: URL
+            let relative: String
+            if path.hasPrefix("Sounds/") {
+                root = sounds
+                relative = String(path.dropFirst("Sounds/".count)).lowercased()
+            } else if path.hasPrefix("Images/") || path.hasPrefix("Fonts/") {
+                root = artwork
+                relative = path
+            } else {
+                root = music
+                relative = path
+            }
+            if hasHeader(relative, under: root) {
+                inputs.append((root.appendingPathComponent(relative), path))
+            } else {
+                missing.append(path)
+            }
+        }
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+        if missing.isEmpty {
+            let content = destination.appendingPathComponent("Content", isDirectory: true)
+            for (source, path) in inputs {
+                if cancelled() { throw ZipExtractor.ZipError.cancelled }
+                let target = content.appendingPathComponent(path)
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.linkItem(at: source, to: target)
+            }
+        }
+        if cancelled() { throw ZipExtractor.ZipError.cancelled }
+        let report: [String: Any] = ["referenceProfile": profile, "referenceCount": paths.count,
+                                    "missingCount": missing.count, "missingPaths": missing]
+        let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: destination.appendingPathComponent("content.json"), options: .atomic)
+    }
+
     static func stageFolder(_ selected: URL, at destination: URL,
                             cancelled: () -> Bool, progress: (String, Int) -> Void) throws {
         let fm = FileManager.default

@@ -574,7 +574,8 @@ final class IosLauncherState {
         let tmlVal: Any = jsonNullable(tmlVer)
         let artwork = mobilePreparationReport("artwork/artwork.json")
         let music = mobilePreparationReport("music/music.json")
-        let mobileImages = ["directImages", "atlasImages", "namedAtlasAliases"].reduce(0) {
+        let mobileContent = mobilePreparationReport("game-files/content.json")
+        let mobileImages = ["directImages", "atlasImages", "namedAtlasAliases", "adaptedImages"].reduce(0) {
             $0 + (artwork[$1] as? Int ?? 0)
         }
 
@@ -590,11 +591,14 @@ final class IosLauncherState {
             "qualificationTerrariaVersion": TmlReleaseProfile.baselineTerraria,
             "mobileSoundEffects": mobileSoundEffectCount(),
             "mobileImages": mobileImages,
-            "mobileArtworkPrepared": (artwork["fonts"] as? Int ?? 0) > 0,
+            "mobileArtworkPrepared": hasCurrentMobileArtwork(artwork),
             "mobileUnresolvedImages": artwork["unresolvedImages"] as? Int ?? 0,
             "mobileMusicChecked": music["expectedTracks"] is Int,
             "mobileMusicTracks": music["preparedTracks"] as? Int ?? 0,
             "mobileMissingMusicTracks": music["missingTrackCount"] as? Int ?? 0,
+            "mobileContentPrepared": (mobileContent["missingCount"] as? Int) == 0 &&
+                FileManager.default.fileExists(atPath: preparedMobileDir.appendingPathComponent("game-files/Content").path),
+            "mobileContentChecked": mobileContent["referenceCount"] is Int,
             "launchMessage": statusMessage,
             "message": statusMessage,
             "progress": progressPercent,
@@ -887,41 +891,54 @@ final class IosLauncherState {
         return payload
     }
 
+    private func hasCurrentMobileArtwork(_ report: [String: Any]) -> Bool {
+        (report["artworkRevision"] as? Int) == 2 && (report["fonts"] as? Int ?? 0) > 0
+    }
+
     private func prepareSavedMobileTerraria(progress: @escaping (String, Int) -> Void) throws {
         guard mobileSoundEffectCount() > 0 else {
             throw ZipExtractor.ZipError.invalidArchive("Import the Build 993 IPA first.")
         }
-        let needsArtwork = mobilePreparationReport("artwork/artwork.json").isEmpty
+        let needsArtwork = !hasCurrentMobileArtwork(mobilePreparationReport("artwork/artwork.json"))
         let needsMusic = mobilePreparationReport("music/music.json").isEmpty
-        guard needsArtwork || needsMusic else { return }
+        let needsContent = mobilePreparationReport("game-files/content.json").isEmpty
+        guard needsArtwork || needsMusic || needsContent else { return }
         let fm = FileManager.default
         let savedSource = preparedMobileDir.appendingPathComponent("source", isDirectory: true)
-        try MobileTerrariaProfile.validateInfo(at: savedSource.appendingPathComponent("Info.plist"))
 
         let staging = try makeMobileStaging()
         defer { try? fm.removeItem(at: staging) }
-        try copySavedMobileResource("data.unity3d", from: savedSource, to: staging)
+        if needsArtwork || needsMusic {
+            try MobileTerrariaProfile.validateInfo(at: savedSource.appendingPathComponent("Info.plist"))
+            try copySavedMobileResource("data.unity3d", from: savedSource, to: staging)
+        }
         let music = staging.appendingPathComponent("music", isDirectory: true)
         if needsMusic {
             try copySavedMobileResource("resources.resource", from: savedSource, to: staging)
             try MobileTerrariaPreparation.prepare(sources: staging, output: music, stage: .music, cancelled: { self.cancelFlag }) { message, percent in
-                progress(message, needsArtwork ? percent / 2 : percent)
+                progress(message, needsArtwork ? percent * 45 / 100 : percent * 95 / 100)
             }
             try removeMobileUnpackFiles(at: staging)
         }
         let artwork = staging.appendingPathComponent("artwork", isDirectory: true)
         if needsArtwork {
             try convertMobileArtwork(sources: staging, output: artwork) { message, percent in
-                progress(message, needsMusic ? 50 + percent / 2 : percent)
+                progress(message, needsMusic ? 45 + percent / 2 : percent * 95 / 100)
             }
         }
+        let savedArtwork = preparedMobileDir.appendingPathComponent("artwork", isDirectory: true)
+        let savedMusic = preparedMobileDir.appendingPathComponent("music", isDirectory: true)
+        let gameFiles = try stageMobileContent(in: staging, artwork: needsArtwork ? artwork : savedArtwork,
+            music: needsMusic ? music : savedMusic,
+            sounds: preparedMobileDir.appendingPathComponent("sound-effects", isDirectory: true), progress: progress)
         guard !cancelFlag else { throw ZipExtractor.ZipError.cancelled }
         if needsMusic {
-            try replaceMobilePreparation(music, at: preparedMobileDir.appendingPathComponent("music", isDirectory: true))
+            try replaceMobilePreparation(music, at: savedMusic)
         }
         if needsArtwork {
-            try replaceMobilePreparation(artwork, at: preparedMobileDir.appendingPathComponent("artwork", isDirectory: true))
+            try replaceMobilePreparation(artwork, at: savedArtwork)
         }
+        try replaceMobilePreparation(gameFiles, at: preparedMobileDir.appendingPathComponent("game-files", isDirectory: true))
         finishMobilePreparation(progress: progress)
     }
 
@@ -984,9 +1001,11 @@ final class IosLauncherState {
         try removeMobileUnpackFiles(at: sources)
         let artwork = staging.appendingPathComponent("artwork", isDirectory: true)
         try convertMobileArtwork(sources: sources, output: artwork) { message, percent in
-            progress(message, 60 + percent * 39 / 100)
+            progress(message, 60 + percent * 35 / 100)
         }
         try removeMobileUnpackFiles(at: sources)
+        _ = try stageMobileContent(in: staging, artwork: artwork, music: music,
+            sounds: staging.appendingPathComponent("sound-effects", isDirectory: true), progress: progress)
         guard !cancelFlag else { throw ZipExtractor.ZipError.cancelled }
 
         try replaceMobilePreparation(staging, at: preparedMobileDir)
@@ -998,7 +1017,20 @@ final class IosLauncherState {
         let prepared = music["preparedTracks"] as? Int ?? 0
         let missing = music["missingTrackCount"] as? Int ?? 0
         appendLog("[Import] Prepared \(mobileSoundEffectCount()) sound effects and \(prepared) music tracks. \(missing) music tracks unavailable. See Imports/TerrariaMobile for music and artwork coverage.")
+        let content = mobilePreparationReport("game-files/content.json")
+        if let gaps = content["missingCount"] as? Int {
+            appendLog("[Import] \(gaps) mobile reference gaps. See Imports/TerrariaMobile/game-files/content.json.")
+        }
         progress("Mobile resource preparation complete", 100)
+    }
+
+    private func stageMobileContent(in staging: URL, artwork: URL, music: URL, sounds: URL,
+                                    progress: (String, Int) -> Void) throws -> URL {
+        let files = staging.appendingPathComponent("game-files", isDirectory: true)
+        progress("Checking Terraria game files", 96)
+        try ContentInventory.stagePreparedMobile(artwork: artwork, music: music, sounds: sounds, at: files,
+            paths: ContentInventory.bundledPaths(), cancelled: { self.cancelFlag })
+        return files
     }
 
     private func removeMobileUnpackFiles(at sources: URL) throws {

@@ -111,5 +111,26 @@ struct ContentPreflightTests {
             fatalError("Accepted an unqualified Terraria Mobile build")
         } catch ZipExtractor.ZipError.invalidArchive { }
         print("PASS: mobile IPA extracts only the required resources and rejects missing files and unknown builds")
+
+        let sounds = prepared.appendingPathComponent("sound-effects", isDirectory: true)
+        try fm.createDirectory(at: sounds, withIntermediateDirectories: true)
+        try fm.copyItem(at: target, to: sounds.appendingPathComponent("chat.xnb"))
+        let gameFiles = prepared.appendingPathComponent("game-files", isDirectory: true)
+        let required = ["Images/Item_1.xnb", "Sounds/Chat.xnb"]
+        try ContentInventory.stagePreparedMobile(artwork: content, music: prepared, sounds: sounds,
+            at: gameFiles, paths: required, cancelled: { false })
+        let assembled = gameFiles.appendingPathComponent("Content", isDirectory: true)
+        try ContentInventory.validate(at: assembled, paths: required)
+        let assembledSounds = try fm.contentsOfDirectory(atPath: assembled.appendingPathComponent("Sounds").path)
+        precondition(assembledSounds == ["Chat.xnb"])
+
+        let incomplete = prepared.appendingPathComponent("incomplete-game-files", isDirectory: true)
+        try ContentInventory.stagePreparedMobile(artwork: content, music: prepared, sounds: sounds,
+            at: incomplete, paths: required + ["Sounds/Menu_Open.xnb"], cancelled: { false })
+        precondition(!fm.fileExists(atPath: incomplete.appendingPathComponent("Content").path))
+        let data = try Data(contentsOf: incomplete.appendingPathComponent("content.json"))
+        let coverage = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        precondition(coverage?["missingPaths"] as? [String] == ["Sounds/Menu_Open.xnb"])
+        print("PASS: mobile resource staging uses desktop filename casing and reports incomplete coverage")
     }
 }

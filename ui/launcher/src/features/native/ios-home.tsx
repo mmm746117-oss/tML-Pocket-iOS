@@ -7,7 +7,7 @@ import './ios-home.css';
 export function IosTerrariaImportButton({ className, pickNew = false }: { className?: string; pickNew?: boolean }) {
   const { nativeState, notify } = useLauncher();
   const resume = !pickNew && !!nativeState?.mobileSoundEffects &&
-    (!nativeState.mobileArtworkPrepared || !nativeState.mobileMusicChecked);
+    (!nativeState.mobileArtworkPrepared || !nativeState.mobileMusicChecked || !nativeState.mobileContentChecked);
 
   const start = async () => {
     try {
@@ -38,12 +38,13 @@ export function IosHomePage() {
   const launch = useLaunchTransition();
   const needsRelease = !!status?.terraria && (!status.tml || !!status.tmlVersionIssue);
   const playEnabled = status?.ready === true && !(status.launchBlocked ?? status.busy) && !launch.active;
-  const prepared = status?.mobileArtworkPrepared && status.mobileMusicChecked;
+  const prepared = status?.mobileArtworkPrepared && status.mobileMusicChecked && status.mobileContentChecked;
   let message = 'Choose your Terraria Mobile 1.4.4.9 (Build 993) IPA.';
   if (!status) message = 'Checking game files…';
   else if (status.busy) message = status.message;
   else if (status.ready) message = `tModLoader ${status.tml}`;
   else if (needsRelease) message = status.tmlVersionIssue || 'Choose a compatible tModLoader release.';
+  else if (status.mobileContentPrepared && prepared) message = 'Terraria game files are ready. Purchase verification is still required to play.';
   else if (prepared) {
     message = status.mobileMissingMusicTracks
       ? `${status.mobileMissingMusicTracks} required music tracks are missing. IPA-only play still needs complete game assets and ownership verification.`
