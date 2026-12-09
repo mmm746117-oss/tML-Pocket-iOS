@@ -123,7 +123,11 @@ export interface NativeSnapshot {
   qualificationTerrariaVersion?: string;
   mobileSoundEffects?: number;
   mobileImages?: number;
+  mobileArtworkPrepared?: boolean;
   mobileUnresolvedImages?: number;
+  mobileMusicChecked?: boolean;
+  mobileMusicTracks?: number;
+  mobileMissingMusicTracks?: number;
   installedVersions?: NativeInstalledVersion[];
   instances?: NativeInstance[];
   activeInstance?: string;

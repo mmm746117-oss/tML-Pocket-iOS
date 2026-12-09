@@ -48,10 +48,37 @@ def equal_bytes(left, right):
                 return True
 
 
-def compare(reference, candidate):
-    expected, actual = resource_files(reference), resource_files(candidate)
+def prepared_mobile_files(root, expected):
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("Select a regular TerrariaMobile preparation directory")
+    sounds = {}
+    for name in expected:
+        if name.startswith("Sounds/"):
+            key = name.lower()
+            if key in sounds:
+                raise ValueError(f"Ambiguous desktop sound name: {name}")
+            sounds[key] = name
+
+    inventory = {}
+    for folder in ("artwork", "sound-effects", "music"):
+        source = root / folder
+        if not source.exists() and not source.is_symlink():
+            continue
+        for name, path in resource_files(source).items():
+            if folder == "sound-effects":
+                name = "Sounds/" + name
+                name = sounds.get(name.lower(), name)
+            if name in inventory:
+                raise ValueError(f"Multiple mobile files map to {name}")
+            inventory[name] = path
+    return inventory
+
+
+def compare(reference, candidate, *, prepared_mobile=False):
+    expected = resource_files(reference)
     if not expected:
         raise ValueError("Reference contains no XNB or XACT resources")
+    actual = prepared_mobile_files(candidate, expected) if prepared_mobile else resource_files(candidate)
     counts = Counter()
     differences = []
     for name in sorted(expected.keys() | actual.keys()):
@@ -75,9 +102,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path, help="Owned matching desktop Content directory")
     parser.add_argument("candidate", type=Path, help="Exported or converted Content directory")
+    parser.add_argument("--prepared-mobile", action="store_true",
+                        help="Compare the launcher's TerrariaMobile preparation directory directly")
     args = parser.parse_args()
     try:
-        report = compare(args.reference, args.candidate)
+        report = compare(args.reference, args.candidate, prepared_mobile=args.prepared_mobile)
     except (ValueError, OSError) as error:
         parser.exit(2, str(error) + "\n")
     print(json.dumps(report, indent=2))

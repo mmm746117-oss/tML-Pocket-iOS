@@ -1,6 +1,9 @@
 #include "control_art.h"
 #include "adpcm.h"
 #include "fsb5.h"
+#ifdef TML_CONVERTER_IOS_IMPORT
+#include "ios_music.h"
+#endif
 
 #include <array>
 #include <charconv>
@@ -158,20 +161,38 @@ std::vector<int> musicOrder(View soundBank)
     return order;
 }
 
-std::pair<tml_fsb5_info, size_t> encodeMusic(View source, std::ostream &output)
+struct EncodedMusic {
+    tml_fsb5_info info;
+    size_t bytes;
+    bool pcm;
+};
+
+EncodedMusic encodeMusic(View source, std::ostream &output, bool preserveLoops,
+    size_t limit, const std::function<void()> &checkpoint)
 {
     struct Conversion {
         std::ostream &output;
         AdpcmWriter writer;
         tml_fsb5_info info{};
+        bool preserveLoops;
+        size_t limit;
+        const std::function<void()> &checkpoint;
         size_t written = 0;
         std::exception_ptr error;
-    } state{output};
+    } state{output, {}, {}, preserveLoops, limit, checkpoint};
     auto encode = [](const void *bytes, size_t size, void *context) {
         auto &state = *static_cast<Conversion *>(context);
         try {
-            state.written += state.writer.push(state.output, View(static_cast<const uint8_t *>(bytes), size),
-                state.info.channels);
+            if (state.checkpoint) state.checkpoint();
+            const View pcm(static_cast<const uint8_t *>(bytes), size);
+            if (state.preserveLoops && state.info.loop_length) {
+                require(size <= state.limit - state.written, "XACT wave bank size limit exceeded");
+                write(state.output, pcm);
+                state.written += size;
+            } else {
+                state.written += state.writer.push(state.output, pcm, state.info.channels);
+                require(state.written <= state.limit, "XACT wave bank size limit exceeded");
+            }
             return 0;
         } catch (...) {
             state.error = std::current_exception();
@@ -181,44 +202,47 @@ std::pair<tml_fsb5_info, size_t> encodeMusic(View source, std::ostream &output)
     const int rc = tml_decode_fsb5_memory(source.data(), source.size(), &state.info, encode, &state);
     if (state.error) std::rethrow_exception(state.error);
     require(rc == 0, "Unable to decode FSB5 music");
-    state.written += state.writer.finish(output, state.info.channels);
-    return {state.info, state.written};
+    const bool pcm = preserveLoops && state.info.loop_length;
+    if (!pcm) state.written += state.writer.finish(output, state.info.channels);
+    require(state.written > 0 && state.written <= limit, "Invalid XACT track size");
+    return {state.info, state.written, pcm};
 }
 
-int music(const UnityResources &unity, const fs::path &workspace, const fs::path &content,
-    const Progress &progress, std::unordered_set<uint32_t> &audioSetupIds)
+std::vector<uint8_t> writeMusicWaveBank(const fs::path &content, std::span<const View> sources,
+    const Progress &progress, std::unordered_set<uint32_t> &audioSetupIds, bool mobile)
 {
     constexpr uint32_t alignment = 2048, headerSize = 52, bankInfoSize = 96, entrySize = 24;
     const std::array<uint8_t, alignment> zeros{};
     const auto aligned = [](uint64_t size) { return (size + alignment - 1) / alignment * alignment; };
-    MappedFile settings(workspace / "TerrariaMusic.xgs");
-    Reader settingsReader{settings.bytes()};
-    require(settings.bytes().size() >= 77 && settingsReader.read<uint32_t>() == 0x46534758 &&
-        settingsReader.read<uint16_t>() == 46 && settingsReader.read<uint16_t>() == 42,
-        "Unsupported XACT settings");
-    MappedFile soundBank(workspace / "Sound Bank.xsb");
-    const auto tracks = musicOrder(soundBank.bytes());
-    const uint32_t metadataEnd = headerSize + bankInfoSize + tracks.size() * entrySize;
+    const uint32_t metadataEnd = headerSize + bankInfoSize + sources.size() * entrySize;
     const uint32_t dataStart = aligned(metadataEnd);
+    fs::create_directories(content);
     auto bank = outputFile(content / "Wave Bank.xwb");
     bank.seekp(dataStart);
     Bytes entries;
     uint32_t offset = 0;
-    for (size_t i = 0; i < tracks.size(); ++i) {
-        progress("music", i, tracks.size());
-        const auto source = unity.audio(unity.get("content/music/music_" + std::to_string(tracks[i])));
-        const auto [info, encodedBytes] = encodeMusic(source, bank);
+    std::vector<uint8_t> loops;
+    for (size_t i = 0; i < sources.size(); ++i) {
+        const auto checkpoint = [&] { progress("music", i, sources.size()); };
+        checkpoint();
+        const auto [info, encodedBytes, pcm] = encodeMusic(sources[i], bank, mobile,
+            std::numeric_limits<uint32_t>::max() - dataStart - offset, mobile ? checkpoint : std::function<void()>{});
         if (info.setup_id) audioSetupIds.insert(info.setup_id);
         require(info.rate > 0 && info.rate < (1 << 18), "Unsupported XACT sample rate");
-        const uint32_t frames = encodedBytes / (adpcmBytesPerChannel * info.channels) * adpcmFramesPerBlock;
-        require(frames < (1 << 28), "XACT ADPCM track exceeds the sample limit");
+        const uint32_t frames = pcm ? encodedBytes / (2 * info.channels)
+            : encodedBytes / (adpcmBytesPerChannel * info.channels) * adpcmFramesPerBlock;
+        require(frames > 0 && frames < (1 << 28), "XACT track exceeds the sample limit");
         const uint64_t length = aligned(encodedBytes);
         require(dataStart + offset + length < (1ull << 32), "XACT wave bank size limit exceeded");
         constexpr uint32_t adpcmTag = 2;
-        const uint32_t format = adpcmTag | uint32_t(info.channels) << 2 | uint32_t(info.rate) << 5 |
-            uint32_t(adpcmBytesPerChannel - 22) << 23;
-        for (uint32_t field : {frames << 4, format, offset,
-            uint32_t(encodedBytes), 0u, frames}) put(entries, field);
+        const uint32_t waveFormat = pcm ? (1u << 31) | uint32_t(2 * info.channels) << 23
+            : adpcmTag | uint32_t(adpcmBytesPerChannel - 22) << 23;
+        const uint32_t format = waveFormat | uint32_t(info.channels) << 2 | uint32_t(info.rate) << 5;
+        const uint32_t loopStart = pcm ? info.loop_start : 0;
+        const uint32_t loopLength = mobile ? info.loop_length : frames;
+        require(loopStart <= frames && loopLength <= frames - loopStart, "Invalid XACT loop range");
+        for (uint32_t field : {frames << 4, format, offset, uint32_t(encodedBytes), loopStart, loopLength}) put(entries, field);
+        loops.push_back(loopLength != 0);
         write(bank, View(zeros).first(length - encodedBytes));
         offset += length;
     }
@@ -227,7 +251,7 @@ int music(const UnityResources &unity, const fs::path &workspace, const fs::path
     for (uint32_t field : {46u, 44u, headerSize, bankInfoSize, headerSize + bankInfoSize,
         uint32_t(entries.size()), metadataEnd, 0u, 0u, 0u, dataStart, offset}) put(metadata, field);
     put(metadata, 1);
-    put(metadata, tracks.size());
+    put(metadata, sources.size());
     append(metadata, "Wave Bank");
     metadata.resize(headerSize + 8 + 64);
     for (uint32_t field : {entrySize, 64u, alignment, 0u, 0u, 0u}) put(metadata, field);
@@ -235,6 +259,23 @@ int music(const UnityResources &unity, const fs::path &workspace, const fs::path
     bank.seekp(0);
     write(bank, metadata);
     bank.close();
+    if (mobile) progress("music", sources.size(), sources.size());
+    return loops;
+}
+
+int music(const UnityResources &unity, const fs::path &workspace, const fs::path &content,
+    const Progress &progress, std::unordered_set<uint32_t> &audioSetupIds)
+{
+    MappedFile settings(workspace / "TerrariaMusic.xgs");
+    Reader settingsReader{settings.bytes()};
+    require(settings.bytes().size() >= 77 && settingsReader.read<uint32_t>() == 0x46534758 &&
+        settingsReader.read<uint16_t>() == 46 && settingsReader.read<uint16_t>() == 42,
+        "Unsupported XACT settings");
+    MappedFile soundBank(workspace / "Sound Bank.xsb");
+    const auto tracks = musicOrder(soundBank.bytes());
+    std::vector<View> sources;
+    for (int number : tracks) sources.push_back(unity.audio(unity.get("content/music/music_" + std::to_string(number))));
+    writeMusicWaveBank(content, sources, progress, audioSetupIds, false);
     save(content / "TerrariaMusic.xgs", settings.bytes());
     save(content / "Sound Bank.xsb", soundBank.bytes());
     return tracks.size();
@@ -550,6 +591,58 @@ int tml_fsb5_sound_xnb(const void *source, size_t size, const char *destination)
 #endif
 
 #ifdef TML_CONVERTER_IOS_IMPORT
+void writeIosMusic(const fs::path &output, std::span<const View> sources, const Progress &progress)
+{
+    require(!sources.empty() && sources.size() <= 1024, "Invalid XACT track count");
+    std::unordered_set<uint32_t> audioSetupIds;
+    const auto loops = writeMusicWaveBank(output, sources, progress, audioSetupIds, true);
+    writeIosMusicMetadata(output, loops);
+}
+
+extern "C" __attribute__((visibility("default")))
+int tml_prepare_ios_music(const char *workspace, const char *output,
+    int (*progress)(const char *, int, int, void *), void *context, char *error, size_t errorSize) noexcept
+{
+    const auto notify = [&](const char *phase, int completed, int total) {
+        require(!progress || progress(phase, completed, total, context) == 0, "Conversion cancelled");
+    };
+    try {
+        require(workspace && output, "Missing mobile music workspace");
+        const fs::path destination(output);
+        UnityResources unity(workspace, notify);
+        require(unity.isIos2019(), "Expected iOS Unity 2019.4.15f1 / serialized v21 resources");
+
+        // v2025.12.3.0 MusicID.Count is 92, including the reserved zero slot.
+        constexpr int lastMusicId = 91;
+        std::vector<View> sources;
+        std::string missing;
+        int missingCount = 0;
+        for (int number = 1; number <= lastMusicId; ++number) {
+            const auto found = unity.assets.find("content/music/music_" + std::to_string(number));
+            if (found == unity.assets.end() || found->second.type != UnityAsset::Audio) {
+                if (missingCount++ > 0) missing += ',';
+                missing += std::to_string(number);
+            } else {
+                sources.push_back(unity.audio(found->second));
+            }
+        }
+        if (missingCount == 0) writeIosMusic(destination, sources, notify);
+        notify("music", lastMusicId, lastMusicId);
+        const auto report = "{\"profile\":\"ios-build993\",\"expectedTracks\":" + std::to_string(lastMusicId) +
+            ",\"preparedTracks\":" + std::to_string(missingCount ? 0 : lastMusicId) +
+            ",\"missingTrackCount\":" + std::to_string(missingCount) +
+            ",\"missingTrackIds\":[" + missing + "]}\n";
+        save(destination / "music.json", View(reinterpret_cast<const uint8_t *>(report.data()), report.size()));
+        return 0;
+    } catch (const std::exception &failure) {
+        if (error && errorSize) std::snprintf(error, errorSize, "%s", failure.what());
+        return -1;
+    } catch (...) {
+        if (error && errorSize) std::snprintf(error, errorSize, "%s", "Unexpected native conversion error");
+        return -1;
+    }
+}
+
 namespace {
 // The supplied inventory is reference metadata. A dimension match alone does
 // not certify Terraria version parity or identify otherwise unnamed sprites.

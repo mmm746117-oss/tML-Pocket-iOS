@@ -5,12 +5,13 @@ import { LabeledSelect, Select } from '../../components/form-controls';
 import { useEffect, useRef, useState } from 'react';
 import { Badge, Button } from '../../components/ui';
 import { useTranslation } from '../../i18n';
-import { nativeRequest } from '../../native/bridge';
+import { iosMode, nativeRequest } from '../../native/bridge';
 import type { TerrariaSource } from '../../native/models';
 import { useLauncher } from '../../state/launcher';
 import { useGameActions } from '../game-actions';
 import { NativeReleaseCatalog } from './release-catalog';
 import { useNativeActions } from './actions';
+import { IosTerrariaImportButton } from './ios-home';
 
 const editions = [
   { source: 'steam', label: 'Steam' },
@@ -28,27 +29,15 @@ export function NativeGamesPage() {
   const launcher = useLauncher();
   const { openDialog, closeDialog, notify } = launcher;
   const { importFile, installedVersions } = useNativeActions(launcher);
-  const isIos = (window as { LauncherNative?: { platform?: string } }).LauncherNative?.platform === 'ios';
+  const isIos = iosMode;
   const importConvertedMobileContent = () => {
     closeDialog(false);
     void nativeRequest('import.pick', { kind: 'terraria-mobile-content' }).then((imported) => {
       if (imported && typeof imported === 'object' && 'mobilePrepared' in imported) {
-        notify('Sound effects converted. Full Terraria Content is still required to launch.');
+        notify('Terraria IPA preparation finished.');
       } else if (imported && typeof imported === 'object' && 'external' in imported) {
         notify('External files saved in Imports. Not installed; conversion is required.');
       } else if (imported) notify('Content imported. Format preflight passed; gameplay compatibility is not yet verified.');
-    }).catch((failure: Error) => notify(failure.message));
-  };
-  const importMobileIpa = () => {
-    closeDialog(false);
-    void nativeRequest('import.pick', { kind: 'terraria-mobile-ipa' }).then((imported) => {
-      if (imported) notify('Sound effects converted. Full Terraria Content is still required to launch.');
-    }).catch((failure: Error) => notify(failure.message));
-  };
-  const prepareMobileArtwork = () => {
-    closeDialog(false);
-    void nativeRequest('terraria.mobile.artwork').then(() => {
-      notify('Artwork prepared. The coverage report is in Imports/TerrariaMobile/artwork.');
     }).catch((failure: Error) => notify(failure.message));
   };
   const [library, setLibrary] = useState<'terraria' | 'tml'>('terraria');
@@ -129,15 +118,7 @@ export function NativeGamesPage() {
   const install = (source: TerrariaSource) => {
     if (source === 'android') {
       if (isIos) {
-        openDialog({
-          title: 'Terraria mobile on iOS',
-          description: 'Prepare resources from your Terraria Mobile 1.4.4.9 Build 993 IPA. Artwork verification, music, and installation verification are still required for an IPA-only launch.',
-          actions: <>
-            <Button disabled={nativeState?.busy} onClick={importMobileIpa}>Import Terraria IPA</Button>
-            {!!nativeState?.mobileSoundEffects && <Button disabled={nativeState.busy} onClick={prepareMobileArtwork}>Prepare artwork and fonts</Button>}
-            <Button disabled={nativeState?.busy} onClick={importConvertedMobileContent}>Import desktop Content</Button>
-          </>,
-        });
+        importConvertedMobileContent();
         return;
       }
       openDialog({
@@ -230,7 +211,7 @@ export function NativeGamesPage() {
                         <span>{installed?.version || (mobilePreparation && nativeState?.mobileSoundEffects
                           ? 'Partial resources prepared'
                           : t('未安装'))}</span>
-                        <Button disabled={disabled} onClick={() => {
+                        {(!mobilePreparation || installed) && <Button disabled={disabled} onClick={() => {
                           if (!installed) { install(source); return; }
                           openDialog({ title: label, description: installed.version,
                             body: <div className="native-stack">
@@ -240,25 +221,20 @@ export function NativeGamesPage() {
                               <Button onClick={() => { closeDialog(false); install(source); }}>{t('重新安装')}</Button>
                               <Button onClick={() => openDialog({title: t('卸载 {source} 版 Terraria', {source: label}), description: t('删除此版本的游戏资源。存档和模组会保留。'), actions: <><Button onClick={() => closeDialog()}>{t('取消')}</Button><Button onClick={() => { closeDialog(false); changeEdition('terraria.uninstall', source); }}>{t('卸载')}</Button></>})}>{t('卸载')}</Button>
                             </div> });
-                        }}>{!installed && mobilePreparation ? 'Mobile resources' : t(installed ? '管理' : '安装游戏')}</Button>
+                        }}>{t(installed ? '管理' : '安装游戏')}</Button>}
                       </div>
                     </header>
                     {source === 'android' && isIos ? (
                       <>
-                        <Button className="edition-action" disabled={disabled} onClick={importMobileIpa}>
-                          <EditionIcon name="folder" />Import Terraria IPA
-                        </Button>
+                        <IosTerrariaImportButton className="edition-action" pickNew />
                         <Button className="edition-action" disabled={disabled} onClick={importConvertedMobileContent}>
                           <EditionIcon name="folder" />Import desktop Content
                         </Button>
-                        {!!nativeState?.mobileSoundEffects && <Button className="edition-action" disabled={disabled} onClick={prepareMobileArtwork}>
-                          <EditionIcon name="folder" />Prepare artwork and fonts
-                        </Button>}
-                        <small className="edition-hint" role="status">{nativeState?.mobileImages
-                          ? `${nativeState.mobileImages} images prepared. ${nativeState.mobileUnresolvedImages} image gaps remain in the reference inventory.`
+                        <small className="edition-hint" role="status">{nativeState?.mobileArtworkPrepared && nativeState.mobileMusicChecked
+                          ? `${nativeState.mobileImages} images and ${nativeState.mobileMusicTracks} music tracks prepared. ${nativeState.mobileUnresolvedImages} image gaps remain in the reference inventory.`
                           : nativeState?.mobileSoundEffects
-                            ? `${nativeState.mobileSoundEffects} sound effects prepared. Prepare artwork next.`
-                            : 'Mobile resource preparation for Build 993.'}</small>
+                            ? 'Resume the saved IPA import from Home.'
+                            : 'Terraria Mobile 1.4.4.9 (Build 993).'}</small>
                       </>
                     ) : source === 'android' ? (
                       <>

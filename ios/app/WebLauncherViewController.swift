@@ -530,7 +530,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             }
 
         case "terraria.mobile.artwork":
-            runImport(kind: "terraria-mobile-artwork", urls: [], requestId: id)
+            runImport(kind: "terraria-mobile-resume", urls: [], requestId: id)
 
         case "import.pick":
             // A picker that has disappeared without a delegate callback must not lock future imports.
@@ -593,7 +593,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             replyOk(id, data: ["packs": [[String: Any]]()])
 
         case "terraria.mobile.inspect":
-            replyOk(id, data: ["status": "unsupported", "packages": [[String: Any]](), "targetTml": NSNull(), "reason": "iOS sandbox prevents inspection of other installed apps. Mobile conversion is not implemented."])
+            replyOk(id, data: ["status": "unsupported", "packages": [[String: Any]](), "targetTml": NSNull(), "reason": "Choose Import IPA to prepare the Terraria mobile resources from Files."])
 
         case "terraria.mobile.convert":
             replyErr(
@@ -632,17 +632,18 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
     private func runImport(kind: String, urls: [URL], requestId: String, cleanupTempCopies: Bool = false) {
         guard !state.busy && !launching else { replyErr(requestId, message: "An operation is already running"); return }
         let mobileIpa = IosLauncherState.isMobileTerrariaIpaImport(kind: kind, urls: urls)
-        let mobileArtwork = kind == "terraria-mobile-artwork"
-        let title = mobileArtwork ? "Preparing artwork" : "Importing"
+        let resumeMobile = kind == "terraria-mobile-resume"
+        let preparingMobile = mobileIpa || resumeMobile
+        let title = preparingMobile ? "Preparing Terraria IPA" : "Importing"
         state.busy = true
         state.operation = "import"
-        state.statusMessage = "Importing \(kind)..."
+        state.statusMessage = title
         state.progressPercent = 0
         state.lastError = nil
         lastProgressSnapshotTime = 0
         pushSnapshot()
-        let detail = mobileArtwork ? "Reading stored mobile resources…" : "Reading \(urls.first?.lastPathComponent ?? kind)…"
-        updateStartupOverlay(title: title, detail: detail, progress: 0, allowsCancellation: mobileIpa || mobileArtwork)
+        let detail = resumeMobile ? "Reading stored mobile resources…" : "Reading \(urls.first?.lastPathComponent ?? kind)…"
+        updateStartupOverlay(title: title, detail: detail, progress: 0, allowsCancellation: preparingMobile)
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
@@ -657,7 +658,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
                         self.state.statusMessage = msg
                         self.state.progressPercent = pct
                         self.updateStartupOverlay(title: title, detail: msg, progress: pct,
-                                                  allowsCancellation: mobileIpa || mobileArtwork)
+                                                  allowsCancellation: preparingMobile)
                         self.pushThrottledProgressSnapshot()
                     }
                 }
@@ -668,21 +669,22 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
                     self.state.progressPercent = -1
                     self.state.statusMessage = "Ready"
                     self.pushSnapshot()
-                    let external = IosLauncherState.isExternalTerrariaImport(kind: kind, urls: urls)
                     if mobileIpa {
                         self.replyOk(requestId, data: ["mobilePrepared": true])
-                    } else if external {
+                    } else if IosLauncherState.isExternalTerrariaImport(kind: kind, urls: urls) {
                         self.replyOk(requestId, data: ["external": true])
                     } else {
                         self.replyOk(requestId, data: true)
                     }
                 }
             } catch {
+                self.state.appendLog("[Import] \(error.localizedDescription)")
                 DispatchQueue.main.async {
                     self.hideStartupOverlay()
                     self.state.busy = false
                     self.state.operation = "state"
                     self.state.progressPercent = -1
+                    self.state.statusMessage = "Ready"
                     self.state.lastError = error.localizedDescription
                     self.pushSnapshot()
                     self.replyErr(requestId, message: error.localizedDescription)

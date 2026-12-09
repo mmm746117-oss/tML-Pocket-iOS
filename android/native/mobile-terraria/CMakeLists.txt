@@ -62,6 +62,7 @@ if(ANDROID)
 elseif(TML_CONVERTER_QUALIFICATION)
     target_compile_definitions(terraria_converter PRIVATE TML_CONVERTER_IOS_IMPORT)
     target_sources(terraria_converter PRIVATE
+        ios_music.cpp
         "${CMAKE_CURRENT_LIST_DIR}/../../../ios/qualification/ConverterSmoke.cpp")
     target_include_directories(terraria_converter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 else()

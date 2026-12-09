@@ -20,6 +20,7 @@ With access to both an owned matching desktop Content folder and a converted fol
 
 ```sh
 python3 tools/compare_terraria_content.py OwnedContent ConvertedContent > comparison.json
+python3 tools/compare_terraria_content.py OwnedContent TerrariaMobile --prepared-mobile > mobile-comparison.json
 ```
 
 Build 993 high-resolution atlas reconstruction and desktop filename mapping are separate. The Android reference dimension list accounts for 13,594 image rows. Native direct and atlas matches account for 13,295 rows before aliases or substitutions. A supported iOS import profile still needs the unresolved images, target effects, an owned 1.4.4.9 reference inventory and the XACT bank in the actual runtime.
@@ -27,3 +28,5 @@ Build 993 high-resolution atlas reconstruction and desktop filename mapping are 
 The launcher artwork stage uses the narrower 13,392-path preflight inventory, excluding the existing reference overlays. It writes 13,257 images whose names and dimensions match, including 58 named atlas aliases. It lists the 135 remaining reference paths in its coverage report. An owned 1.4.4.9 comparison is still needed to distinguish mobile omissions from differences in the later reference version.
 
 The Android-derived audio reference includes `custom/deadcells_*` and `custom/pal_*` paths. Re-Logic introduced those crossovers in Terraria 1.4.5. Missing later-version reference entries cannot establish a missing 1.4.4.9 resource. The selected tModLoader release still constructs its legacy audio engine from `TerrariaMusic.xgs`, `Sound Bank.xsb` and `Wave Bank.xwb`. The supplied IPA has no such files. [Terraria 1.4.5 release notes](https://forums.terraria.org/index.php?threads/terraria-1-4-5-bigger-boulder-available-now.145773/) · [Selected audio constructor](https://github.com/tModLoader/tModLoader/blob/v2025.12.3.0/patches/tModLoader/Terraria/Audio/LegacyAudioSystem.cs.patch)
+
+The iOS music importer builds those three files from the selected IPA when all 91 numbered source tracks are present. It generates its own control files and uses the IPA's audio. Synthetic fixtures passed FAudio tests on Linux with SDL dummy audio for cue lookup, volume variables, streaming ADPCM and PCM looping. Full Build 993 music conversion, mix levels and iPad playback still need to be checked.

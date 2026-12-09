@@ -33,6 +33,25 @@ class ResourceComparisonTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(self.reference, self.candidate)
 
+    def test_prepared_mobile_inventory(self):
+        for root, name, data in (
+            (self.reference, "Sounds/Chat.xnb", b"sound"),
+            (self.reference, "Images/Item_1.xnb", b"original"),
+            (self.reference, "Misc/Effect.xnb", b"shader"),
+            (self.reference, "TerrariaMusic.xgs", b"settings"),
+            (self.candidate, "sound-effects/chat.xnb", b"sound"),
+            (self.candidate, "artwork/Images/Item_1.xnb", b"converted"),
+            (self.candidate, "music/TerrariaMusic.xgs", b"settings"),
+            (self.candidate, "source/Unused.xnb", b"retained source"),
+        ):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+        report = compare(self.reference, self.candidate, prepared_mobile=True)
+        self.assertEqual(report["counts"], {"differentBytes": 1, "missing": 1, "identical": 2})
+        self.assertEqual(report["differences"][-1], {"resource": "Misc/Effect.xnb", "status": "missing"})
+
     def test_symlink_rejection(self):
         (self.reference / "available.xnb").touch()
         try:

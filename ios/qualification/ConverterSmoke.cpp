@@ -2,6 +2,7 @@
 #include "converter.h"
 #include "adpcm.h"
 #include "fsb5.h"
+#include "ios_music.h"
 #include "lzx.h"
 #include "xnb.h"
 #include <array>
@@ -17,7 +18,7 @@
 #endif
 
 namespace {
-void checkFsb5()
+void checkFsb5(const terraria::fs::path &root)
 {
     using namespace terraria;
     Bytes bank;
@@ -42,6 +43,24 @@ void checkFsb5()
     require(rc == 0 && bytes == 256 && info.channels == 1 && info.rate == 44100 &&
         info.frames == 128 && info.loop_start == 5 && info.loop_length == 7 &&
         info.setup_id == 0xcada6a40, "Synthetic FSB5 Vorbis synthesis or loop metadata");
+
+    auto noLoop = bank;
+    noLoop[12] = 16;
+    noLoop.erase(noLoop.begin() + 68, noLoop.begin() + 80);
+    const std::array<View, 2> music{noLoop, bank};
+    const auto musicOutput = root / "music";
+    writeIosMusic(musicOutput, music, [](const char *, int, int) {});
+    const MappedFile waveBank(musicOutput / "Wave Bank.xwb");
+    Reader wave{waveBank.bytes(), 52 + 96};
+    require(wave.read<uint32_t>() == (uint32_t(adpcmFramesPerBlock) << 4) &&
+        (wave.read<uint32_t>() & 3u) == 2, "One-shot cue did not use streaming ADPCM");
+    wave.pos = 52 + 96 + 24 + 4;
+    require((wave.read<uint32_t>() & 0x80000003u) == 0x80000000u, "Loop cue did not use precise PCM frames");
+    wave.pos += 8;
+    require(wave.read<uint32_t>() == 5 && wave.read<uint32_t>() == 7, "XACT changed the loop markers");
+    require(fs::file_size(musicOutput / "TerrariaMusic.xgs") > 77 &&
+        fs::file_size(musicOutput / "Sound Bank.xsb") > 138, "XACT settings or cues missing");
+
     auto cancel = [](const void *, size_t, void *) { return 1; };
     require(tml_decode_fsb5_memory(bank.data(), bank.size(), &info, cancel, nullptr) == -2,
         "FSB5 decoder ignored sink cancellation");
@@ -71,7 +90,7 @@ int tml_converter_synthetic_smoke(const char *workdir) noexcept
             ~Cleanup() { std::error_code ec; fs::remove_all(path, ec); }
         } cleanup{root};
 
-        checkFsb5();
+        checkFsb5(root);
         const Bytes pcm(adpcmFramesPerBlock * 2, 0);
         require(encodeMsAdpcm(pcm, 1).size() == adpcmBytesPerChannel,
             "Mono ADPCM block size");
@@ -141,7 +160,7 @@ int tml_converter_synthetic_smoke(const char *workdir) noexcept
             rejected = std::string_view(e.what()) == "Resource inventory is missing";
         }
         require(rejected && !fs::exists(root / "result"), "Missing profile not rejected");
-        std::puts("PASS: atlas crop, premultiplied RGBA, dimension limit, truncated field, ADPCM mono/stereo, FSB5 Vorbis, LZX, XNB header, missing profile rejection");
+        std::puts("PASS: atlas crop, premultiplied RGBA, dimension limit, truncated field, ADPCM mono/stereo, FSB5 Vorbis, streaming XACT and loop markers, LZX, XNB header, missing profile rejection");
         return 0;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "FAIL: %s\n", e.what());
