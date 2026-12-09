@@ -318,11 +318,14 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         let tmlDll = findTmlAssembly()
         let contentDir = findTerrariaContent()
         let modCount = countInstalledMods()
-        let tmlState = tmlDll.map { "Installed (\($0.lastPathComponent))" } ?? "MISSING (games/tmodloader/tModLoader.dll)"
-        let contentState = contentDir != nil ? "Baseline resources detected" : "MISSING (games/terraria/Content/Images)"
+        let tag = sharedState.installedTmlVersion()
+        let versionIssue = tag.flatMap(TmlReleaseProfile.incompatibility(for:))
+        let tmlState = tag ?? "Missing. Download \(TmlReleaseProfile.baselineTag) in Games."
+        let contentState = contentDir != nil ? "Baseline resources detected" : "Import the complete desktop Terraria \(TmlReleaseProfile.baselineTerraria) Content folder or ZIP."
         filesStatusLabel.text = "tModLoader: \(tmlState)\nTerraria Content: \(contentState)\nMods: \(modCount) .tmod file(s) in userdata/Mods"
+        if let issue = versionIssue { filesStatusLabel.text?.append("\n\n" + issue) }
 
-        launchButton.isEnabled = !busy && tmlDll != nil && contentDir != nil
+        launchButton.isEnabled = !busy && tmlDll != nil && contentDir != nil && versionIssue == nil
         launchButton.alpha = launchButton.isEnabled ? 1.0 : 0.45
     }
 
@@ -445,6 +448,10 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
 
     @objc private func launchGameTapped() {
         guard !busy, !sharedState.busy, let tmlDll = findTmlAssembly(), let contentDir = findTerrariaContent() else { return }
+        if let tag = sharedState.installedTmlVersion(), let issue = TmlReleaseProfile.incompatibility(for: tag) {
+            appendLog(issue)
+            return
+        }
         busy = true
         sharedState.busy = true
         selfTestButton.isEnabled = false

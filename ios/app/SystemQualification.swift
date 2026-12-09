@@ -16,7 +16,6 @@ enum SystemQualification {
 
     static func run(state: IosLauncherState, mode: Int32, progress: @escaping (String) -> Void,
                     completion: @escaping (Result<(URL, String), Error>) -> Void) {
-        let fm = FileManager.default
         let started = Date()
         var system = utsname()
         uname(&system)
@@ -26,18 +25,22 @@ enum SystemQualification {
         let runID = UUID().uuidString
         let url = diagnostics.appendingPathComponent("system-\(runID).json")
         let checkpoint = diagnostics.appendingPathComponent("qualification-runtime.log")
+        let installedTml = state.installedTmlVersion()
         let report: [String: Any] = [
             "schema": 2, "started": ISO8601DateFormatter().string(from: started), "hardware": model,
             "os": UIDevice.current.systemVersion, "build": bundle.object(forInfoDictionaryKey: "CFBundleVersion") ?? "unknown",
             "commit": bundle.object(forInfoDictionaryKey: "TMLCommit") ?? "unknown",
             "runtimeSource": (try? String(contentsOf: bundle.bundleURL.appendingPathComponent("runtime/runtime-source.txt"), encoding: .utf8)
                 .trimmingCharacters(in: .whitespacesAndNewlines)) ?? "unknown",
-            "tmlVersion": state.installedTmlVersion() ?? "missing",
+            "tmlVersion": installedTml ?? "missing",
+            "tmlTargetTerrariaVersion": installedTml.flatMap(TmlReleaseProfile.terrariaVersion(for:)) ?? "unknown",
+            "qualificationTmlTag": TmlReleaseProfile.baselineTag,
             "inventoryProfileTested": ContentInventory.profile, "requestedInterpMode": mode,
             "physicalMemoryBytes": tml_ios_physical_memory_bytes(),
             "mods": state.listMods().map { ["name": $0["id"] ?? "", "version": $0["version"] ?? "unknown"] }
         ]
         DispatchQueue.global(qos: .userInitiated).async {
+            let fm = FileManager.default
             var rows = [[String: Any]]()
             var baselineResultsRecorded = false
             func checkpointLog() -> String {
@@ -148,6 +151,14 @@ enum SystemQualification {
                     let bytes = Data("tML Pocket".utf8)
                     try bytes.write(to: file, options: .withoutOverwriting)
                     return try Data(contentsOf: file) == bytes
+                }
+                if let tag = installedTml, let issue = TmlReleaseProfile.incompatibility(for: tag) {
+                    rows.append(["name": "tModLoader release target", "status": "UNSUPPORTED", "reason": issue])
+                } else if let tag = installedTml, TmlReleaseProfile.terrariaVersion(for: tag) != nil {
+                    rows.append(["name": "tModLoader release target", "status": "PASS"])
+                } else {
+                    rows.append(["name": "tModLoader release target", "status": "BLOCKED",
+                                 "reason": "No verified release tag. Use the catalog's qualification baseline."])
                 }
                 if let content = state.findTerrariaContent() {
                     try check("Desktop resource inventory") {

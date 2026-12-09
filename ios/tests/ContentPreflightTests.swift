@@ -81,6 +81,12 @@ struct ContentPreflightTests {
         precondition(qualification.probes.compactMap { $0["status"] } == ["PASS", "FAIL", "SKIPPED"])
         precondition(qualification.probes.first?["name"] == "Native bridge display")
         print("PASS: completed native probe rows survive partial output and old sessions")
-
+        precondition(TmlReleaseProfile.terrariaVersion(for: "2025.12.3.0") == "1.4.4.9")
+        precondition(TmlReleaseProfile.terrariaVersion(for: "v2026.10.3.1") == "1.4.5.8")
+        precondition(TmlReleaseProfile.incompatibility(for: "v2026.10.3.1")?.contains("v2025.12.3.0") == true)
+        precondition(TmlReleaseProfile.incompatibility(for: "v2025.12.3.0") == nil)
+        precondition(TmlReleaseProfile.terrariaVersion(for: "Local ZIP") == nil)
+        precondition(TmlReleaseProfile.incompatibility(for: "v2026.11.1.0") == nil)
+        print("PASS: release target checks reject known mismatches and leave unknown targets unverified")
     }
 }

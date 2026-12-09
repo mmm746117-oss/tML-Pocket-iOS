@@ -3,8 +3,9 @@
 | Component | Qualification input | Status |
 | --- | --- | --- |
 | Terraria | Desktop 1.4.4.9 | Candidate associated with the selected 1.4.4 tML source; owned reference assets still needed |
-| tModLoader | v2025.12.3.0, upstream release target 1.4.4 | Compile reference, local managed builds; game launch unverified |
-| CoreCLR | ios-arm64 runtime pack 11.0.0, optional pinned matching JIT overlay | Execution-mode and device behavior require the exported report |
+| tModLoader | v2025.12.3.0, upstream Terraria target 1.4.4.9 | iOS catalog qualification baseline; game launch unverified |
+| tModLoader | v2026.10.3.1, upstream Terraria target 1.4.5.8 | Observed in the Build 18 report; incompatible with the current 1.4.4.9 Content checks |
+| CoreCLR | ios-arm64 runtime pack 11.0.0, optional pinned matching JIT overlay | No-JIT mode 3 initialized on iPad Air 5 with prepared managed hooks. Native JIT detours are unverified |
 | Calamity | Public 1.4.4 source build.txt declares 2.2.2 and modReferences = CalamityModMusic | Metadata only; install mutually compatible .tmod artifacts and test together |
 | Raw mobile conversion | Android parser handles UnityFS v7/v8 and serialized v22 in its supported layout | No qualified iOS resource profile |
 | Desktop preflight | pocket-desktop-inventory-v1, generated from the existing conversion metadata | 14,263 paths including images, sounds, fonts and three XACT files. Checks signatures and declared XNB lengths. Full decoding, target-specific effects, version/provenance and ownership remain distinct checks. |

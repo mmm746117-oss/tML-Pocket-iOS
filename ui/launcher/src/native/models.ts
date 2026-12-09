@@ -118,6 +118,9 @@ export interface NativeSnapshot {
   terrariaSource?: TerrariaSource | null;
   installedTerraria?: NativeInstalledTerraria[];
   tml: string | null;
+  tmlVersionIssue?: string | null;
+  qualificationTmlTag?: string;
+  qualificationTerrariaVersion?: string;
   installedVersions?: NativeInstalledVersion[];
   instances?: NativeInstance[];
   activeInstance?: string;
@@ -136,6 +139,8 @@ export interface NativeRelease {
   name: string;
   preview: boolean;
   size: number;
+  qualificationBaseline?: boolean;
+  terrariaVersion?: string;
 }
 export interface ReleasePage {
   source: 'gitee' | 'github';

@@ -268,6 +268,11 @@ export function NativeGamesPage() {
                 {currentTml && <><Badge tone="green">{t('当前版本')}</Badge><Badge>{t(releaseChannel(currentTml))}</Badge></>}
                 {currentRelease && <span>{t('发布日期')} <time dateTime={currentRelease.published}>{currentRelease.published}</time></span>}
               </div>
+              {nativeState?.tmlVersionIssue
+                ? <p role="status">{nativeState.tmlVersionIssue}</p>
+                : nativeState?.qualificationTmlTag && (
+                  <p>iOS qualification uses tModLoader {nativeState.qualificationTmlTag} with Terraria {nativeState.qualificationTerrariaVersion} Content.</p>
+                )}
             </div>
             <div className="current-tml-switch">
               {availableVersions.length > 0 && <Select

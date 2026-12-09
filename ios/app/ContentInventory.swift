@@ -108,3 +108,28 @@ extension ContentInventory {
         }
     }
 }
+
+enum TmlReleaseProfile {
+    static let baselineTag = "v2025.12.3.0"
+    static let baselineTerraria = "1.4.4.9"
+    static let downloadURL = "https://github.com/tModLoader/tModLoader/releases/download/\(baselineTag)/tModLoader.zip"
+
+    static func canonicalTag(_ tag: String) -> String {
+        tag.hasPrefix("v") ? tag : "v" + tag
+    }
+
+    // Values come from InstallVerifier.cs at the corresponding upstream tags.
+    // Unknown and locally imported releases do not have a verified target.
+    static func terrariaVersion(for tag: String) -> String? {
+        switch canonicalTag(tag) {
+        case baselineTag: return baselineTerraria
+        case "v2026.09.3.1", "v2026.10.3.1": return "1.4.5.8"
+        default: return nil
+        }
+    }
+
+    static func incompatibility(for tag: String) -> String? {
+        guard let target = terrariaVersion(for: tag), target != baselineTerraria else { return nil }
+        return "tModLoader \(tag) requires Terraria \(target). This build checks Terraria \(baselineTerraria) Content. Install tModLoader \(baselineTag) from the iOS release catalog."
+    }
+}

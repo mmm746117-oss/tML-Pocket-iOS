@@ -125,17 +125,21 @@ export function NativeReleaseCatalog({ embedded = false }: { embedded?: boolean 
         (channel === 'all' || (item.preview ? 'preview' : 'stable') === channel) &&
         `${item.tag} ${item.name}`.toLowerCase().includes(query.trim().toLowerCase()),
     )
-    .sort((a, b) =>
-      sort === 'name'
+    .sort((a, b) => {
+      const pinned = Number(Boolean(b.qualificationBaseline)) - Number(Boolean(a.qualificationBaseline));
+      if (pinned) return pinned;
+      return sort === 'name'
         ? b.tag.localeCompare(a.tag, undefined, { numeric: true })
         : sort === 'oldest'
           ? a.id.localeCompare(b.id, undefined, { numeric: true })
-          : b.id.localeCompare(a.id, undefined, { numeric: true }),
-    );
+          : b.id.localeCompare(a.id, undefined, { numeric: true });
+    });
   const install = (release: NativeRelease) =>
     openDialog({
       title: t('安装 {version}', { version: release.tag }),
-      description: t(
+      description: nativeState?.qualificationTmlTag
+        ? 'This replaces the current tModLoader installation and keeps mods and saves.'
+        : t(
         '{size}官方发行包。独立安装并设为当前版本；同版本重新安装只替换该版本文件。保留模组与存档。',
         { size: release.size > 0 ? `${(release.size / 1048576).toFixed(1)} MB · ` : '' },
       ),
@@ -237,7 +241,9 @@ export function NativeReleaseCatalog({ embedded = false }: { embedded?: boolean 
         <Button onClick={() => importInfo('tml')}>{t('导入 ZIP')}</Button>
       </div>}
       {pinnedOnly && (
-        <p role="status">{t('在线版本目录暂不可用，可下载以下兼容版本或导入 ZIP。')}</p>
+        <p role="status">{nativeState?.qualificationTmlTag
+          ? 'The online list is unavailable. The official iOS qualification release is listed below.'
+          : t('在线版本目录暂不可用，可下载以下兼容版本或导入 ZIP。')}</p>
       )}
       {failureMessage && (
         <div className="resource-catalog-error" role="alert">
@@ -264,6 +270,8 @@ export function NativeReleaseCatalog({ embedded = false }: { embedded?: boolean 
               <div className="resource-card-meta">
                 <strong>{release.tag}</strong>
                 <Badge>{t(release.preview ? '预览版' : '稳定版')}</Badge>
+                {release.qualificationBaseline && <Badge>iOS qualification baseline</Badge>}
+                {release.terrariaVersion && <span>Terraria {release.terrariaVersion}</span>}
                 {nativeState?.tml?.replace(/^v/, '') === release.tag.replace(/^v/, '') && (
                   <Badge tone="green">{t('当前版本')}</Badge>
                 )}

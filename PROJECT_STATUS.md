@@ -10,7 +10,7 @@ The target is sustained local Calamity gameplay on an iPad Air 5. No physical wo
 
 ## Open gates
 
-1. Run **Run All Tests** from the guest's iOS JIT sheet on the physical iPad. Export the result for each available runtime mode in a fresh process. Game files are optional for the initial report.
+1. Build 18 completed **Run All Tests** in No-JIT mode on the iPad Air 5. The JIT execution probe and native detour probe still need a separate fresh process with working JIT.
 2. Establish a supported installation-verification path for the owned edition. The upstream desktop verifier has no qualified iOS path. Earlier code that forced a GOG result on iOS was removed.
 3. Supply the format inventory from an authorized export before selecting a raw iOS conversion profile. Compare converted resources with owned desktop reference files, then exercise decoding, rendering and audio. The shipping converter entry point runs synthetic fixtures only.
 4. Verify vanilla world interaction and persistence before qualifying gameplay mods, Calamity or performance. [Test matrix](TEST_MATRIX.md) · [Known issues](KNOWN_ISSUES.md)
@@ -97,4 +97,8 @@ The third managed invocation stopped at `prepared-hooks`, before `prepared-hook-
 
 [Build 18](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/48197412596) passed Linux converter, managed hook and UI checks, iPhoneOS SDK type-checking, official release preparation with the verifier retained, and ARM64 IPA and Mach-O dependency checks. The Apple job reused the native build cache. The diagnostics code still emits Swift 6 migration warnings about capturing `FileManager` in concurrent work. Source head `5b98ac04c6d190e6690d106eea72b8f8e3af73b6`, PR merge SHA `d55c523ece208c3aa9378b312cbd7eb96517dd88`. [Download Build 18](https://github.com/mmm746117-oss/tML-Pocket-iOS/actions/runs/48197412596/artifacts/16235420836).
 
-Next device evidence is a single **Run All Tests** attempt after starting a fresh LiveContainer guest with **No-JIT** selected. If it stalls, **Share Logs** exports the latest JSON and checkpoint text. If the guest exits, reopen it and export through the same action. Prepared hooks, native detours, full FNA rendering and Calamity gameplay are still unqualified on device.
+## Build 18 iPad test completed
+
+The iPad Air 5 on iPadOS 26.6 finished the system test in about 0.32 seconds in interpreter mode 3. CoreCLR and the bridge passed, with device-level initialization of SDL, Metal and FAudio. The prepared hook registered, bound, chained two delegates, removed them and restored the original result. Unsupported hook diagnostics passed. Native MonoMod detours and JIT delegate execution were skipped in the selected mode. ZIP, converter synthetic fixtures and save directory I/O passed. The timing measures this probe set only.
+
+The report listed tModLoader v2026.10.3.1 and no desktop Content. The upstream verifier at that tag declares Terraria 1.4.5.8. The compile-qualified v2025.12.3.0 declares Terraria 1.4.4.9. The catalog now lists the official qualification baseline first, including during GitHub catalog outages, and both launch entry points report catalog-verified mismatches before startup. An unknown local ZIP still needs target verification. The next gameplay prerequisites are a compatible owned resource set and supported upstream installation verification. [Release target source for v2026.10.3.1](https://github.com/tModLoader/tModLoader/blob/v2026.10.3.1/patches/tModLoader/Terraria/ModLoader/Engine/InstallVerifier.cs)

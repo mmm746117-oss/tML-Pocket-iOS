@@ -13,7 +13,20 @@ final class IosLauncherState {
         let preview: Bool
         let size: Int64
         let downloadURL: String
+
+        var catalogItem: [String: Any] {
+            var item: [String: Any] = ["id": id, "tag": tag, "name": name, "preview": preview, "size": size]
+            if let target = TmlReleaseProfile.terrariaVersion(for: tag) { item["terrariaVersion"] = target }
+            if TmlReleaseProfile.canonicalTag(tag) == TmlReleaseProfile.baselineTag {
+                item["qualificationBaseline"] = true
+            }
+            return item
+        }
     }
+
+    private static let baselineRelease = CachedRelease(id: "ios-qualification-baseline",
+        tag: TmlReleaseProfile.baselineTag, name: "tModLoader \(TmlReleaseProfile.baselineTag)",
+        preview: false, size: 0, downloadURL: TmlReleaseProfile.downloadURL)
 
     let docsDir: URL
     let cacheDir: URL
@@ -522,8 +535,9 @@ final class IosLauncherState {
 
     func buildSnapshot() -> [String: Any] {
         let tmlVer = installedTmlVersion()
+        let versionIssue = tmlVer.flatMap(TmlReleaseProfile.incompatibility(for:))
         let hasContent = findTerrariaContent() != nil
-        let ready = (tmlVer != nil) && hasContent
+        let ready = (tmlVer != nil) && hasContent && versionIssue == nil
         let savedSource = (readPreferences()["terrariaSource"] as? String) ?? "gog"
 
         var installedVersions: [[String: Any]] = []
@@ -566,6 +580,9 @@ final class IosLauncherState {
             "releaseSource": "GitHub",
             "busy": busy,
             "launchBlocked": busy,
+            "tmlVersionIssue": jsonNullable(versionIssue),
+            "qualificationTmlTag": TmlReleaseProfile.baselineTag,
+            "qualificationTerrariaVersion": TmlReleaseProfile.baselineTerraria,
             "launchMessage": statusMessage,
             "message": statusMessage,
             "progress": progressPercent,
@@ -764,7 +781,6 @@ final class IosLauncherState {
         case "tml":
             let url = urls[0]
             try extractArchive(url, to: tmlDir, mode: .tmodloader, label: "tModLoader", progress: progress)
-            try? "Local ZIP".write(to: tmlDir.appendingPathComponent(".version"), atomically: true, encoding: .utf8)
         case "terraria-steam", "terraria-gog", "terraria", "terraria-mobile-content":
             let url = urls[0]
             if kind == "terraria-mobile-content", url.pathExtension.lowercased() != "zip",
@@ -871,6 +887,7 @@ final class IosLauncherState {
         to dest: URL,
         mode: ZipExtractor.ExtractMode,
         label: String,
+        releaseTag: String? = nil,
         progress: @escaping (String, Int) -> Void
     ) throws {
         let fm = FileManager.default
@@ -914,6 +931,9 @@ final class IosLauncherState {
                     throw ZipExtractor.ZipError.invalidArchive("Missing tModLoader release file: " + name)
                 }
             }
+            // Publish the tag with its assembly and never trust metadata supplied by a local ZIP.
+            try (releaseTag ?? "Local ZIP").write(to: staging.appendingPathComponent(".version"),
+                                                   atomically: true, encoding: .utf8)
         }
 
         if cancelFlag { throw ZipExtractor.ZipError.cancelled }
@@ -932,6 +952,7 @@ final class IosLauncherState {
 
     func fetchGitHubReleases(page: Int, completion: @escaping (Result<[String: Any], Error>) -> Void) {
         let pageNum = max(1, page)
+        let baseline = Self.baselineRelease.catalogItem
         guard let url = URL(string: "https://api.github.com/repos/tModLoader/tModLoader/releases?per_page=15&page=\(pageNum)") else {
             completion(.failure(NSError(domain: "tMLPocket", code: 10, userInfo: [NSLocalizedDescriptionKey: "Invalid GitHub URL"])))
             return
@@ -940,21 +961,23 @@ final class IosLauncherState {
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("tML-Pocket-iOS/0.1", forHTTPHeaderField: "User-Agent")
 
-        URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
-            if let err = err {
-                completion(.failure(err))
-                return
-            }
-            guard let data = data,
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data = data,
                   let rawList = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                completion(.failure(NSError(domain: "tMLPocket", code: 11, userInfo: [NSLocalizedDescriptionKey: "Invalid GitHub release payload"])))
+                if pageNum == 1 {
+                    completion(.success(["source": "github", "pinnedOnly": true, "releases": [baseline], "hasMore": false]))
+                } else {
+                    completion(.failure(error ?? NSError(domain: "tMLPocket", code: 11,
+                        userInfo: [NSLocalizedDescriptionKey: "Unable to load the next GitHub release page"])))
+                }
                 return
             }
 
-            var items: [[String: Any]] = []
+            var items = pageNum == 1 ? [baseline] : []
             for rel in rawList {
                 guard let numId = rel["id"] as? Int64 ?? (rel["id"] as? Int).map({ Int64($0) }),
                       let tag = rel["tag_name"] as? String,
+                      TmlReleaseProfile.canonicalTag(tag) != TmlReleaseProfile.baselineTag,
                       let assets = rel["assets"] as? [[String: Any]] else {
                     continue
                 }
@@ -970,13 +993,7 @@ final class IosLauncherState {
                 self?.stateQueue.sync {
                     self?.releaseCache[key] = cached
                 }
-                items.append([
-                    "id": key,
-                    "tag": tag,
-                    "name": name,
-                    "preview": preview,
-                    "size": size
-                ])
+                items.append(cached.catalogItem)
             }
 
             completion(.success([
@@ -989,7 +1006,8 @@ final class IosLauncherState {
     }
 
     func downloadRelease(id: String, completion: @escaping (Result<Bool, Error>) -> Void) {
-        let cached: CachedRelease? = stateQueue.sync { releaseCache[id] }
+        let baseline = Self.baselineRelease
+        let cached = id == baseline.id ? baseline : stateQueue.sync { releaseCache[id] }
         guard let rel = cached, let url = URL(string: rel.downloadURL) else {
             completion(.failure(NSError(domain: "tMLPocket", code: 12, userInfo: [NSLocalizedDescriptionKey: "Release metadata missing; refresh releases list first."])))
             return
@@ -1033,12 +1051,12 @@ final class IosLauncherState {
                 self.statusMessage = "Installing tModLoader \(rel.tag)..."
                 self.progressPercent = 85
                 self.notifySnapshotChanged()
-                try self.extractArchive(tempURL, to: self.tmlDir, mode: .tmodloader, label: "tModLoader \(rel.tag)") { msg, pct in
+                try self.extractArchive(tempURL, to: self.tmlDir, mode: .tmodloader,
+                                        label: "tModLoader \(rel.tag)", releaseTag: rel.tag) { msg, pct in
                     self.statusMessage = msg
                     self.progressPercent = 85 + (pct * 15) / 100
                     self.notifySnapshotChanged()
                 }
-                try? rel.tag.write(to: self.tmlDir.appendingPathComponent(".version"), atomically: true, encoding: .utf8)
                 self.appendLog("[Download] Installed tModLoader \(rel.tag).")
                 self.finishOperation(error: nil)
                 completion(.success(true))

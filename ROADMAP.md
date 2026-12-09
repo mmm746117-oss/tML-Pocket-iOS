@@ -1,6 +1,6 @@
 # Remaining work
 
-1. Record the exact candidate IPA build, Git SHA, runner and packaged runtime. Run All Tests on the Air 5 in fresh sessions for each available runtime mode.
+1. Build 18 completed Run All Tests on the Air 5 in interpreter mode. Collect native detour and JIT execution results in a fresh guest when working JIT is available.
 2. Establish a supported upstream installation-verification path for the purchased edition. Verify rejection for an incomplete installation and success for the owned fixture. Record which tML release and storefront were exercised.
 3. Compare a reference desktop Content installation with the path inventory and validate decoded image dimensions, font readers, shaders and XACT playback. Document version-specific exceptions. Retain the previously working installation on every failure.
 4. Close the Build 993 resource gate. The native source reader and all 866 Vorbis banks are qualified on the host. Resolve the atlas mapping gaps against the owned target release, exercise decoded fonts and target effects with FNA, and qualify an XACT wave bank or compatible runtime path before publishing converted iOS resources.

@@ -716,8 +716,12 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             replyErr(id, message: "tModLoader is not installed. Download a release or import tModLoader.zip first.")
             return
         }
+        if let tag = state.installedTmlVersion(), let issue = TmlReleaseProfile.incompatibility(for: tag) {
+            replyErr(id, message: issue)
+            return
+        }
         guard let contentDir = state.findTerrariaContent() else {
-            replyErr(id, message: "Terraria Content is missing. Import Terraria Content ZIP or place Content/Images in Files -> tML Pocket -> games/terraria/.")
+            replyErr(id, message: "Terraria Content is missing. In Games, choose the complete owned desktop Terraria \(TmlReleaseProfile.baselineTerraria) Content folder or resource ZIP.")
             return
         }
 
