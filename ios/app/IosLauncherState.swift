@@ -1223,6 +1223,25 @@ final class IosLauncherState {
             let content = staging.appendingPathComponent("Content", isDirectory: true)
             progress("Checking resource inventory...", -1)
             try ContentInventory.validate(at: content, paths: ContentInventory.bundledPaths(), cancelled: { self.cancelFlag })
+            let executable = staging.appendingPathComponent("Terraria.exe")
+            if fm.fileExists(atPath: executable.path) {
+                let handle = try FileHandle(forReadingFrom: executable)
+                defer { try? handle.close() }
+                guard let header = try handle.read(upToCount: 64), header.count == 64,
+                      header[0] == 77, header[1] == 90 else {
+                    throw ZipExtractor.ZipError.invalidArchive("Invalid Terraria.exe DOS header")
+                }
+                let offset = (0..<4).reduce(UInt64(0)) { $0 | (UInt64(header[60 + $1]) << (8 * $1)) }
+                let length = try handle.seekToEnd()
+                guard offset >= 64, offset <= length, length - offset >= 24 else {
+                    throw ZipExtractor.ZipError.invalidArchive("Invalid Terraria.exe PE offset")
+                }
+                try handle.seek(toOffset: offset)
+                guard let signature = try handle.read(upToCount: 4), signature == Data([80, 69, 0, 0]) else {
+                    throw ZipExtractor.ZipError.invalidArchive("Invalid Terraria.exe PE signature")
+                }
+                appendLog("[Import] Terraria.exe PE format validated without execution; game version and authenticity not certified.")
+            }
         } else if case .tmodloader = mode {
             for name in ["tModLoader.dll", "tModLoader.deps.json", "tModLoader.runtimeconfig.json"] {
                 let url = staging.appendingPathComponent(name)
