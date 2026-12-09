@@ -30,7 +30,7 @@ build/portable/converter_smoke --inspect-owned-ios /path/to/private-scratch
 python3 tools/qualify_fsb5.py build/portable/converter/libterraria_converter.so /path/to/private-scratch/resources.resource --first-xnb /path/to/private-scratch/first.xnb > audio-report.json
 ```
 
-Use `.dylib` for the library on macOS. Keep the generated XNB and the expanded resource file private. For an interrupted device qualification, the guest's `Documents/Diagnostics` directory contains the current partial report and `qualification-runtime.log`. A launch attempt writes `launch-runtime.log`. The diagnostics sheet's Share Logs includes both checkpoint logs.
+Use `.dylib` for the library on macOS. Keep the generated XNB and the expanded resource file private. For an interrupted device qualification, the guest's `Documents/Diagnostics` directory contains the current partial report and `qualification-runtime.log`. A launch attempt writes `launch-runtime.log`. In **iOS JIT & Diagnostics**, **Share Logs** exports both checkpoint logs and the most recent test JSON. Reopen the LiveContainer guest first if it exited during the test.
 
 To exercise the generated first XNB through the official release's FNA reader and FAudio on a Linux host with the pinned .NET SDK, run:
 
