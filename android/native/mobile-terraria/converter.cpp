@@ -4,7 +4,9 @@
 
 #include <array>
 #include <charconv>
+#include <cstdio>
 #include <exception>
+#include <limits>
 #include <list>
 #include <set>
 #include <unordered_set>
@@ -55,18 +57,26 @@ struct Audio {
     Bytes samples;
 };
 
-Audio decode(View fsb)
+Audio decode(View fsb, size_t limit = std::numeric_limits<size_t>::max(),
+             const std::function<bool()> &cancelled = {})
 {
     Audio result{};
+    struct DecodeState {
+        Bytes &samples;
+        size_t limit;
+        const std::function<bool()> &cancelled;
+    } state{result.samples, limit, cancelled};
     auto collect = [](const void *pcm, size_t size, void *context) -> int {
         try {
-            append(*static_cast<Bytes *>(context), View(static_cast<const uint8_t *>(pcm), size));
+            auto &state = *static_cast<DecodeState *>(context);
+            if (size > state.limit - state.samples.size() || (state.cancelled && state.cancelled())) return -1;
+            append(state.samples, View(static_cast<const uint8_t *>(pcm), size));
             return 0;
         } catch (...) {
             return -1;
         }
     };
-    require(tml_decode_fsb5_memory(fsb.data(), fsb.size(), &result.info, collect, &result.samples) == 0,
+    require(tml_decode_fsb5_memory(fsb.data(), fsb.size(), &result.info, collect, &state) == 0,
         "Invalid, unsupported or unreadable FSB5 audio");
     return result;
 }
@@ -527,6 +537,68 @@ int tml_fsb5_sound_xnb(const void *source, size_t size, const char *destination)
         writeXnb(destination, soundReaders, soundPayload(audio), false);
         return 0;
     } catch (...) {
+        return -1;
+    }
+}
+#endif
+
+#ifdef TML_CONVERTER_IOS_IMPORT
+extern "C" __attribute__((visibility("default")))
+int tml_prepare_ios_sounds(const char *workspace, const char *output,
+    int (*progress)(const char *, int, int, void *), void *context, char *error, size_t errorSize) noexcept
+{
+    const auto notify = [&](const char *phase, int completed, int total) {
+        return progress && progress(phase, completed, total, context) != 0;
+    };
+    try {
+        require(workspace && output, "Missing mobile import workspace");
+        constexpr auto maxClipBytes = 16 * 1024 * 1024;
+        constexpr std::string_view prefix = "content/sounds/";
+        const fs::path destination(output);
+        UnityResources unity(workspace, [&](const char *stage, int done, int total) {
+            require(!notify(stage, done, total), "Conversion cancelled");
+        });
+        require(unity.isIos2019(), "Expected iOS Unity 2019.4.15f1 / serialized v21 resources");
+
+        int count = 0;
+        for (const auto &[path, asset] : unity.assets)
+            if (path.starts_with(prefix) && asset.type == UnityAsset::Audio) ++count;
+        require(count > 0, "No mobile sound effects found");
+
+        uint64_t pcmBytes = 0;
+        int complete = 0;
+        for (const auto &[path, asset] : unity.assets) {
+            if (!path.starts_with(prefix) || asset.type != UnityAsset::Audio) continue;
+            require(!notify("sounds", complete, count), "Conversion cancelled");
+            const auto name = std::string_view(path).substr(prefix.size());
+            require(!name.empty() && name.size() <= 128 && name.front() != '/' && name.back() != '/' &&
+                name.find("//") == std::string_view::npos && std::ranges::all_of(name, [](char c) {
+                    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '/';
+                }), "Unsupported mobile sound effect name");
+            try {
+                auto audio = decode(unity.audio(asset), maxClipBytes, [&] {
+                    return notify("sounds", complete, count);
+                });
+                pcmBytes += audio.samples.size();
+                writeXnb(destination / "sound-effects" / (std::string(name) + ".xnb"),
+                    soundReaders, soundPayload(audio), false);
+            } catch (const std::exception &failure) {
+                throw std::runtime_error(std::string(name) + ": " + failure.what());
+            }
+            ++complete;
+        }
+        require(!notify("sounds", complete, count), "Conversion cancelled");
+        const auto report = "{\"profile\":\"ios-build993\",\"status\":\"partial\",\"soundEffects\":" +
+            std::to_string(complete) + ",\"decodedPcmBytes\":" + std::to_string(pcmBytes) +
+            ",\"desktopContentPublished\":false}\n";
+        save(destination / "preparation.json",
+            View(reinterpret_cast<const uint8_t *>(report.data()), report.size()));
+        return 0;
+    } catch (const std::exception &failure) {
+        if (error && errorSize) std::snprintf(error, errorSize, "%s", failure.what());
+        return -1;
+    } catch (...) {
+        if (error && errorSize) std::snprintf(error, errorSize, "%s", "Unexpected native conversion error");
         return -1;
     }
 }

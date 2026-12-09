@@ -583,6 +583,7 @@ final class IosLauncherState {
             "tmlVersionIssue": jsonNullable(versionIssue),
             "qualificationTmlTag": TmlReleaseProfile.baselineTag,
             "qualificationTerrariaVersion": TmlReleaseProfile.baselineTerraria,
+            "mobileSoundEffects": mobileSoundEffectCount(),
             "launchMessage": statusMessage,
             "message": statusMessage,
             "progress": progressPercent,
@@ -758,6 +759,7 @@ final class IosLauncherState {
     }
 
     static func isExternalTerrariaImport(kind: String, urls: [URL]) -> Bool {
+        if isMobileTerrariaIpaImport(kind: kind, urls: urls) { return false }
         if kind == "terraria-external" { return true }
         guard ["terraria", "terraria-steam", "terraria-gog", "terraria-mobile-content"].contains(kind) else { return false }
         guard urls.count == 1, let url = urls.first else { return true }
@@ -766,10 +768,24 @@ final class IosLauncherState {
         return ext != "zip" && !(ext == "sh" && kind != "terraria-mobile-content")
     }
 
+    static func isMobileTerrariaIpaImport(kind: String, urls: [URL]) -> Bool {
+        kind == "terraria-mobile-ipa" ||
+            (kind == "terraria-mobile-content" && urls.count == 1 && urls.first?.pathExtension.lowercased() == "ipa")
+    }
+
     func importLocalFiles(kind: String, urls: [URL], progress: @escaping (String, Int) -> Void) throws {
         guard !urls.isEmpty else { return }
         let fm = FileManager.default
         cancelFlag = false
+
+        if Self.isMobileTerrariaIpaImport(kind: kind, urls: urls) {
+            guard urls.count == 1, let url = urls.first, ["ipa", "zip"].contains(url.pathExtension.lowercased()) else {
+                throw ZipExtractor.ZipError.invalidArchive("Choose one Terraria IPA or an equivalent ZIP with Payload intact.")
+            }
+            try prepareMobileTerraria(url, progress: progress)
+            notifySnapshotChanged()
+            return
+        }
 
         if Self.isExternalTerrariaImport(kind: kind, urls: urls) {
             try storeExternalTerrariaFiles(urls, progress: progress)
@@ -838,6 +854,58 @@ final class IosLauncherState {
             throw NSError(domain: "tMLPocket", code: 3, userInfo: [NSLocalizedDescriptionKey: "Unsupported import kind on iOS: \(kind)"])
         }
         notifySnapshotChanged()
+    }
+
+    private var preparedMobileDir: URL {
+        docsDir.appendingPathComponent("Imports/TerrariaMobile", isDirectory: true)
+    }
+
+    private func mobileSoundEffectCount() -> Int {
+        let report = preparedMobileDir.appendingPathComponent("preparation.json")
+        guard let data = try? Data(contentsOf: report),
+              let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return 0 }
+        return payload["soundEffects"] as? Int ?? 0
+    }
+
+    private func prepareMobileTerraria(_ archive: URL, progress: @escaping (String, Int) -> Void) throws {
+        let fm = FileManager.default
+        let destination = preparedMobileDir
+        let imports = destination.deletingLastPathComponent()
+        try fm.createDirectory(at: imports, withIntermediateDirectories: true)
+        let prefix = ".partial-terraria-mobile-"
+        for old in (try? fm.contentsOfDirectory(at: imports, includingPropertiesForKeys: nil)) ?? [] {
+            let name = old.lastPathComponent
+            if name.hasPrefix(prefix), UUID(uuidString: String(name.dropFirst(prefix.count))) != nil {
+                try? fm.removeItem(at: old)
+            }
+        }
+        let staging = imports.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
+        let sources = staging.appendingPathComponent("source", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+
+        try withReadableFile(archive) { readable in
+            try ZipExtractor.extract(zipURL: readable, to: sources, mode: .terrariaMobileIpa,
+                                     cancelled: { self.cancelFlag }) { done, total in
+                progress("Extracting Terraria mobile resources", 20 * done / max(1, total))
+            }
+        }
+        guard !cancelFlag else { throw ZipExtractor.ZipError.cancelled }
+        try MobileTerrariaProfile.validateInfo(at: sources.appendingPathComponent("Info.plist"))
+        try MobileTerrariaAudio.prepare(sources: sources, output: staging, cancelled: { self.cancelFlag }, progress: progress)
+        try fm.removeItem(at: sources.appendingPathComponent("unity-unpacked"))
+        try fm.removeItem(at: sources.appendingPathComponent("unity-index"))
+        guard !cancelFlag else { throw ZipExtractor.ZipError.cancelled }
+
+        if fm.fileExists(atPath: destination.path) {
+            guard renameatx_np(AT_FDCWD, staging.path, AT_FDCWD, destination.path, UInt32(RENAME_SWAP)) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } else {
+            try fm.moveItem(at: staging, to: destination)
+        }
+        appendLog("[Import] Prepared \(mobileSoundEffectCount()) sound effects in Imports/TerrariaMobile. The desktop Content installation is pending.")
+        progress("Mobile sound effects prepared", 100)
     }
 
     private func publishFile(_ source: URL, to destination: URL) throws {

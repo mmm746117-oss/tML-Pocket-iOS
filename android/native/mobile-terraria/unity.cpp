@@ -77,6 +77,7 @@ fs::path unpack(const fs::path &workspace, const Progress &progress)
         total += block.size;
     }
     require(total > 0 && total <= (1ull << 30), "Unsupported expanded UnityFS size");
+    require(fs::space(workspace).available >= total, "Insufficient storage to unpack Unity resources");
     const auto path = workspace / "unity-unpacked";
     auto output = outputFile(path);
     if (flags & 0x200) header.align(16);

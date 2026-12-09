@@ -195,6 +195,7 @@ xcrun --sdk iphoneos swiftc \
     -lterraria_converter -lcompression -lz \
     "${REPO_ROOT}/ios/app/AppDelegate.swift" \
     "${REPO_ROOT}/ios/app/IosLauncherState.swift" \
+    "${REPO_ROOT}/ios/app/MobileTerrariaAudio.swift" \
     "${REPO_ROOT}/ios/app/WebLauncherViewController.swift" \
     "${REPO_ROOT}/ios/app/LauncherViewController.swift" \
     "${REPO_ROOT}/ios/app/TmodHeader.swift" \

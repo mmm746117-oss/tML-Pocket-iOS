@@ -24,6 +24,9 @@ void tml_ios_set_orientation_callback(TmlIosOrientationCallback orientation_cb);
 int tml_pocket_bridge_set_orientation(int landscape);
 
 int tml_converter_synthetic_smoke(const char *scratch_path);
+int tml_prepare_ios_sounds(const char *workspace, const char *output,
+    int (*progress)(const char *phase, int completed, int total, void *context),
+    void *context, char *error, size_t error_size);
 
 // JIT, runtime & memory diagnostics.
 void tml_ios_set_display_size(int32_t width, int32_t height);

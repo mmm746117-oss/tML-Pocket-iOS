@@ -1,5 +1,6 @@
 """Small generated import fixtures shared by host and device qualification."""
 from pathlib import Path
+import plistlib
 import sys
 import zipfile
 
@@ -15,3 +16,14 @@ with zipfile.ZipFile(root / "filtered.zip", "w") as archive:
 sample = (root / "stored.zip").read_bytes()
 (root / "truncated.zip").write_bytes(sample[:-12])
 (root / "checksum.zip").write_bytes(sample.replace(b"tML Pocket", b"TML Pocket"))
+
+for variant in ["complete", "missing", "other-build"]:
+    prefix = "Payload/Terraria.app/"
+    info = {"CFBundleIdentifier": "com.505games.terraria", "CFBundleShortVersionString": "4.4.9",
+            "CFBundleVersion": "100994" if variant == "other-build" else "100993"}
+    with zipfile.ZipFile(root / f"mobile-{variant}.ipa", "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(prefix + "Info.plist", plistlib.dumps(info))
+        archive.writestr(prefix + "Data/data.unity3d", b"synthetic archive")
+        if variant != "missing":
+            archive.writestr(prefix + "Data/resources.resource", b"synthetic audio stream")
+        archive.writestr(prefix + "Terraria", b"synthetic executable entry to ignore")

@@ -23,10 +23,13 @@ npm --prefix ui/launcher run build -- --mode ios
 
 ## Private Build 993 resource qualification
 
+On iPad open **Games → Terraria PE → Import Terraria IPA** and select the owned Terraria Mobile 1.4.4.9 IPA for Build 993. The importer also accepts a ZIP that retains the original `Payload` layout. It stages only the two resource streams and the version plist, then converts sound effects locally. **Cancel import** discards staging. A successful result appears in `Documents/Imports/TerrariaMobile` with the source files, source-named XNBs and `preparation.json`. This directory is partial output and cannot launch the game. The imported IPA can stay in Files. Keep the output private.
+
 Place owned `data.unity3d` and `resources.resource` into a disposable working directory outside the repository. Use the host converter build above. The Unity inspector writes unpacked scratch files to that directory. Keep the original exports separately.
 
 ```sh
 build/portable/converter_smoke --inspect-owned-ios /path/to/private-scratch
+build/portable/converter_smoke --prepare-ios-sounds /path/to/private-scratch /path/to/fresh-private-output
 python3 tools/qualify_fsb5.py build/portable/converter/libterraria_converter.so /path/to/private-scratch/resources.resource --first-xnb /path/to/private-scratch/first.xnb > audio-report.json
 ```
 

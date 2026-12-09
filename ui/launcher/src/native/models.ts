@@ -121,6 +121,7 @@ export interface NativeSnapshot {
   tmlVersionIssue?: string | null;
   qualificationTmlTag?: string;
   qualificationTerrariaVersion?: string;
+  mobileSoundEffects?: number;
   installedVersions?: NativeInstalledVersion[];
   instances?: NativeInstance[];
   activeInstance?: string;

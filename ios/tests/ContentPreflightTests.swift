@@ -88,5 +88,28 @@ struct ContentPreflightTests {
         precondition(TmlReleaseProfile.terrariaVersion(for: "Local ZIP") == nil)
         precondition(TmlReleaseProfile.incompatibility(for: "v2026.11.1.0") == nil)
         print("PASS: release target checks reject known mismatches and leave unknown targets unverified")
+
+        let prepared = root.appendingPathComponent("mobile-complete")
+        try ZipExtractor.extract(zipURL: fixtures.appendingPathComponent("mobile-complete.ipa"), to: prepared,
+                                 mode: .terrariaMobileIpa)
+        try MobileTerrariaProfile.validateInfo(at: prepared.appendingPathComponent("Info.plist"))
+        let extracted = try fm.contentsOfDirectory(atPath: prepared.path)
+        precondition(Set(extracted) == Set(["Info.plist", "data.unity3d", "resources.resource"]))
+        let missing = root.appendingPathComponent("mobile-missing")
+        do {
+            try ZipExtractor.extract(zipURL: fixtures.appendingPathComponent("mobile-missing.ipa"), to: missing,
+                                     mode: .terrariaMobileIpa)
+            fatalError("Accepted mobile archive without audio stream")
+        } catch ZipExtractor.ZipError.invalidArchive {
+            precondition(!fm.fileExists(atPath: missing.path))
+        }
+        let different = root.appendingPathComponent("mobile-other-build")
+        try ZipExtractor.extract(zipURL: fixtures.appendingPathComponent("mobile-other-build.ipa"), to: different,
+                                 mode: .terrariaMobileIpa)
+        do {
+            try MobileTerrariaProfile.validateInfo(at: different.appendingPathComponent("Info.plist"))
+            fatalError("Accepted an unqualified Terraria Mobile build")
+        } catch ZipExtractor.ZipError.invalidArchive { }
+        print("PASS: mobile IPA extracts only the required resources and rejects missing files and unknown builds")
     }
 }

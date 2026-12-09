@@ -5,6 +5,7 @@ Record the IPA filename and SHA, iPad hardware and OS, LiveContainer version, ru
 | Order | Device check | Required evidence |
 | --- | --- | --- |
 | 1 | Start candidate with a new guest container. Open iOS JIT and tap Run All Tests. Repeat in a freshly restarted process for each available mode. | Save JSON; compare requested mode, debug flag, managed results, converter, filesystem, ZIP, Metal and audio probes |
+| 1a | On the mobile-only path, import the owned Build 993 IPA once from Files | Record the displayed count and verify a partial report in `Documents/Imports/TerrariaMobile`. Expect 775 sound effects for the qualified source. Keep desktop Content and saves intact |
 | 2 | Select owned matching Content and the official tML release. Cancel a repeat import, then import an incomplete copy. | Inventory diagnostic; prior installation and saves still usable; no new import marked successful |
 | 3 | Exercise installation verification and vanilla main menu | Record verifier result and exact release. Block all gameplay rows if verification fails |
 | 4 | Create a character and small world; move, aim and use an item simultaneously, mine, place blocks, fight, craft, equip, interact with NPCs and use the map | Visible world interaction, correct lighting and audible effects/music |

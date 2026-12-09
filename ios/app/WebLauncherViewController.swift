@@ -141,6 +141,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
     private let toolsPill = UIButton(type: .system)
 
     private var startupOverlay: UIView?
+    private var startupCancelButton: UIButton?
     private var startupTitleLabel: UILabel?
     private var startupDetailLabel: UILabel?
     private var webReady = false
@@ -545,10 +546,11 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             pendingPickRequestId = id
             pendingPickKind = kind
             let content = kind.hasPrefix("terraria")
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: content ? [.data, .folder] : [.data], asCopy: !content)
+            let mobileIpa = kind == "terraria-mobile-ipa"
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: content && !mobileIpa ? [.data, .folder] : [.data], asCopy: !content)
             picker.delegate = self
             picker.presentationController?.delegate = self
-            picker.allowsMultipleSelection = kind == "mod" || kind.hasPrefix("terraria")
+            picker.allowsMultipleSelection = kind == "mod" || (content && !mobileIpa)
             present(picker, animated: true)
 
         case "import":
@@ -626,6 +628,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
 
     private func runImport(kind: String, urls: [URL], requestId: String, cleanupTempCopies: Bool = false) {
         guard !state.busy && !launching else { replyErr(requestId, message: "An operation is already running"); return }
+        let mobileIpa = IosLauncherState.isMobileTerrariaIpaImport(kind: kind, urls: urls)
         state.busy = true
         state.operation = "import"
         state.statusMessage = "Importing \(kind)..."
@@ -633,7 +636,8 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         state.lastError = nil
         lastProgressSnapshotTime = 0
         pushSnapshot()
-        updateStartupOverlay(title: "Importing", detail: "Reading \(urls.first?.lastPathComponent ?? kind)...", progress: 0)
+        updateStartupOverlay(title: "Importing", detail: "Reading \(urls.first?.lastPathComponent ?? kind)...",
+                             progress: 0, allowsCancellation: mobileIpa)
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
@@ -647,7 +651,8 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
                     DispatchQueue.main.async {
                         self.state.statusMessage = msg
                         self.state.progressPercent = pct
-                        self.updateStartupOverlay(title: "Importing", detail: msg, progress: pct)
+                        self.updateStartupOverlay(title: "Importing", detail: msg, progress: pct,
+                                                  allowsCancellation: mobileIpa)
                         self.pushThrottledProgressSnapshot()
                     }
                 }
@@ -659,7 +664,9 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
                     self.state.statusMessage = "Ready"
                     self.pushSnapshot()
                     let external = IosLauncherState.isExternalTerrariaImport(kind: kind, urls: urls)
-                    if external {
+                    if mobileIpa {
+                        self.replyOk(requestId, data: ["mobilePrepared": true])
+                    } else if external {
                         self.replyOk(requestId, data: ["external": true])
                     } else {
                         self.replyOk(requestId, data: true)
@@ -800,7 +807,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
 
     // MARK: - Native Startup Overlay
 
-    func updateStartupOverlay(title: String, detail: String, progress: Int) {
+    func updateStartupOverlay(title: String, detail: String, progress: Int, allowsCancellation: Bool = false) {
         if startupOverlay == nil {
             let overlay = UIView(frame: view.bounds)
             overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -821,7 +828,10 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             dLabel.textAlignment = .center
             dLabel.numberOfLines = 0
 
-            let box = UIStackView(arrangedSubviews: [spinner, tLabel, dLabel])
+            let cancel = UIButton(type: .system)
+            cancel.setTitle("Cancel import", for: .normal)
+            cancel.addTarget(self, action: #selector(cancelImportFromOverlay), for: .touchUpInside)
+            let box = UIStackView(arrangedSubviews: [spinner, tLabel, dLabel, cancel])
             box.axis = .vertical
             box.spacing = 12
             box.alignment = .center
@@ -838,8 +848,10 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             startupOverlay = overlay
             startupTitleLabel = tLabel
             startupDetailLabel = dLabel
+            startupCancelButton = cancel
         }
 
+        startupCancelButton?.isHidden = !allowsCancellation
         startupTitleLabel?.text = title
         startupDetailLabel?.text = progress >= 0 ? "\(detail) (\(progress)%)" : detail
     }
@@ -849,5 +861,12 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         startupOverlay = nil
         startupTitleLabel = nil
         startupDetailLabel = nil
+        startupCancelButton = nil
+    }
+
+    @objc private func cancelImportFromOverlay() {
+        state.cancelActiveOperation()
+        startupCancelButton?.isEnabled = false
+        startupDetailLabel?.text = "Cancelling import…"
     }
 }

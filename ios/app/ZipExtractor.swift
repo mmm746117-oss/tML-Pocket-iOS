@@ -9,6 +9,7 @@ enum ZipExtractor {
     enum ExtractMode {
         case raw
         case terrariaContent
+        case terrariaMobileIpa
         case tmodloader
     }
 
@@ -48,6 +49,7 @@ enum ZipExtractor {
         let uncompSize: UInt64
         let localHeaderOffset: Int64
         let isDirectory: Bool
+        let encrypted: Bool
     }
 
     static func extract(
@@ -161,6 +163,7 @@ enum ZipExtractor {
                 throw ZipError.invalidArchive("Corrupt central directory entry at \(cursor)")
             }
 
+            let encrypted = readUInt16(cdData, cursor + 8) & 1 != 0
             let checksum = readUInt32(cdData, cursor + 16)
             let method = readUInt16(cdData, cursor + 10)
             var compSize = UInt64(readUInt32(cdData, cursor + 20))
@@ -215,7 +218,8 @@ enum ZipExtractor {
                 compSize: compSize,
                 uncompSize: uncompSize,
                 localHeaderOffset: localHeaderOffset,
-                isDirectory: isDir
+                isDirectory: isDir,
+                encrypted: encrypted
             ))
         }
 
@@ -401,6 +405,33 @@ enum ZipExtractor {
                     localHeaderOffset: $0.localHeaderOffset,
                     isDirectory: $0.isDirectory
                 )
+            }
+
+        case .terrariaMobileIpa:
+            let infoFiles = raw.filter {
+                let parts = $0.cleanName.split(separator: "/")
+                return !$0.isDirectory && parts.count == 3 && parts[0] == "Payload" &&
+                    parts[1].hasSuffix(".app") && parts[2] == "Info.plist"
+            }
+            guard infoFiles.count == 1, let info = infoFiles.first else {
+                throw ZipError.invalidArchive("Choose a Terraria IPA with a single Payload app bundle")
+            }
+            let bundle = String(info.cleanName.dropLast("Info.plist".count))
+            let required = [("Info.plist", "Info.plist"), ("Data/data.unity3d", "data.unity3d"),
+                            ("Data/resources.resource", "resources.resource")]
+            return try required.map { relative, filename in
+                let matches = raw.filter { !$0.isDirectory && $0.cleanName == bundle + relative }
+                let maxBytes: UInt64 = relative == "Info.plist" ? 1024 * 1024 : 256 * 1024 * 1024
+                guard matches.count == 1, let entry = matches.first, entry.uncompSize > 0,
+                      entry.uncompSize <= maxBytes else {
+                    throw ZipError.invalidArchive("Missing, duplicated or oversized mobile file: \(relative)")
+                }
+                guard !entry.encrypted else {
+                    throw ZipError.invalidArchive("The mobile resources are encrypted. Choose an archive with readable resource files.")
+                }
+                return PlannedEntry(relativePath: filename,
+                    checksum: entry.checksum, method: entry.method, compSize: entry.compSize,
+                    uncompSize: entry.uncompSize, localHeaderOffset: entry.localHeaderOffset, isDirectory: false)
             }
 
         case .terrariaContent:

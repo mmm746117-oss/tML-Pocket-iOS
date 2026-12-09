@@ -133,3 +133,15 @@ enum TmlReleaseProfile {
         return "tModLoader \(tag) requires Terraria \(target). This build checks Terraria \(baselineTerraria) Content. Install tModLoader \(baselineTag) from the iOS release catalog."
     }
 }
+
+enum MobileTerrariaProfile {
+    static func validateInfo(at url: URL) throws {
+        let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
+        guard let info = plist as? [String: Any],
+              info["CFBundleIdentifier"] as? String == "com.505games.terraria",
+              info["CFBundleShortVersionString"] as? String == "4.4.9",
+              info["CFBundleVersion"] as? String == "100993" else {
+            throw ZipExtractor.ZipError.invalidArchive("This import profile supports Terraria Mobile 1.4.4.9 Build 993.")
+        }
+    }
+}

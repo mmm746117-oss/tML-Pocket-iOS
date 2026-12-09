@@ -32,9 +32,17 @@ export function NativeGamesPage() {
   const importConvertedMobileContent = () => {
     closeDialog(false);
     void nativeRequest('import.pick', { kind: 'terraria-mobile-content' }).then((imported) => {
-      if (imported && typeof imported === 'object' && 'external' in imported) {
+      if (imported && typeof imported === 'object' && 'mobilePrepared' in imported) {
+        notify('Sound effects converted. Full Terraria Content is still required to launch.');
+      } else if (imported && typeof imported === 'object' && 'external' in imported) {
         notify('External files saved in Imports. Not installed; conversion is required.');
       } else if (imported) notify('Content imported. Format preflight passed; gameplay compatibility is not yet verified.');
+    }).catch((failure: Error) => notify(failure.message));
+  };
+  const importMobileIpa = () => {
+    closeDialog(false);
+    void nativeRequest('import.pick', { kind: 'terraria-mobile-ipa' }).then((imported) => {
+      if (imported) notify('Sound effects converted. Full Terraria Content is still required to launch.');
     }).catch((failure: Error) => notify(failure.message));
   };
   const [library, setLibrary] = useState<'terraria' | 'tml'>('terraria');
@@ -117,9 +125,11 @@ export function NativeGamesPage() {
       if (isIos) {
         openDialog({
           title: 'Terraria mobile on iOS',
-          description: 'Installed App Store apps cannot be scanned. Native mobile asset conversion is not implemented.',
-          body: <p>Choose a desktop-compatible Content folder or ZIP to install it. An IPA or other external source file is saved in Imports for later preparation.</p>,
-          actions: <Button disabled={nativeState?.busy} onClick={importConvertedMobileContent}>Choose files or Content folder</Button>,
+          description: 'Prepare sound effects from your Terraria Mobile 1.4.4.9 Build 993 IPA. A complete desktop Content set is still needed to launch.',
+          actions: <>
+            <Button disabled={nativeState?.busy} onClick={importMobileIpa}>Import Terraria IPA</Button>
+            <Button disabled={nativeState?.busy} onClick={importConvertedMobileContent}>Import desktop Content</Button>
+          </>,
         });
         return;
       }
@@ -225,10 +235,15 @@ export function NativeGamesPage() {
                     </header>
                     {source === 'android' && isIos ? (
                       <>
-                        <Button className="edition-action" disabled={disabled} onClick={importConvertedMobileContent}>
-                          <EditionIcon name="folder" />Choose files or Content folder
+                        <Button className="edition-action" disabled={disabled} onClick={importMobileIpa}>
+                          <EditionIcon name="folder" />Import Terraria IPA
                         </Button>
-                        <small className="edition-hint" role="status">IPA files are saved to Imports for later conversion.</small>
+                        <Button className="edition-action" disabled={disabled} onClick={importConvertedMobileContent}>
+                          <EditionIcon name="folder" />Import desktop Content
+                        </Button>
+                        <small className="edition-hint" role="status">{nativeState?.mobileSoundEffects
+                          ? `${nativeState.mobileSoundEffects} sound effects prepared. Full Content is still required to launch.`
+                          : 'Mobile sound-effect conversion for Build 993.'}</small>
                       </>
                     ) : source === 'android' ? (
                       <>
