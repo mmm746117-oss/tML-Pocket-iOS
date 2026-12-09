@@ -449,7 +449,7 @@ enum ZipExtractor {
                    lower[cIdx + 1] == "images" {
                     if cIdx < bestContentDepth {
                         bestContentDepth = cIdx
-                        bestContentPrefix = cIdx == 0 ? "Content/" : parts[0...cIdx].joined(separator: "/") + "/"
+                        bestContentPrefix = parts[0...cIdx].joined(separator: "/") + "/"
                     }
                 } else if let iIdx = lower.firstIndex(of: "images") {
                     if iIdx < bestImagesDepth {
@@ -466,6 +466,13 @@ enum ZipExtractor {
             if let prefix = bestContentPrefix {
                 return raw.compactMap { entry -> PlannedEntry? in
                     if entry.isDirectory { return nil }
+                    let installationPrefix = prefix.split(separator: "/").dropLast().joined(separator: "/")
+                    let executable = installationPrefix.isEmpty ? "Terraria.exe" : installationPrefix + "/Terraria.exe"
+                    if entry.cleanName.lowercased() == executable.lowercased() {
+                        return PlannedEntry(relativePath: "Terraria.exe", checksum: entry.checksum,
+                            method: entry.method, compSize: entry.compSize, uncompSize: entry.uncompSize,
+                            localHeaderOffset: entry.localHeaderOffset, isDirectory: false)
+                    }
                     if entry.cleanName.hasPrefix(prefix) {
                         let tail = String(entry.cleanName.dropFirst(prefix.count))
                         guard isContentResource(tail) else { return nil }
