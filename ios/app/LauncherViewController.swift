@@ -660,7 +660,22 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
 
     @objc private func shareLogs() {
         let report = fullLogReport()
-        let ac = UIActivityViewController(activityItems: [report], applicationActivities: nil)
+        let diagnostics = docsDir.appendingPathComponent("Diagnostics", isDirectory: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: diagnostics,
+            includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+        let latestReport = files.filter {
+            $0.pathExtension == "json" &&
+                ($0.lastPathComponent.hasPrefix("system-") || $0.lastPathComponent.hasPrefix("watchdog-"))
+        }.compactMap { url -> (URL, Date)? in
+            guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                else { return nil }
+            return (url, date)
+        }.max { $0.1 < $1.1 }?.0
+        var items: [Any] = [report]
+        if let latestReport = latestReport {
+            items.append(latestReport)
+        }
+        let ac = UIActivityViewController(activityItems: items, applicationActivities: nil)
         ac.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItems?.first
         present(ac, animated: true)
     }

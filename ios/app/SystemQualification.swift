@@ -39,6 +39,7 @@ enum SystemQualification {
         ]
         DispatchQueue.global(qos: .userInitiated).async {
             var rows = [[String: Any]]()
+            var baselineResultsRecorded = false
             func checkpointLog() -> String {
                 (try? String(contentsOf: checkpoint, encoding: .utf8)) ?? ""
             }
@@ -47,6 +48,7 @@ enum SystemQualification {
                 let (runtime, probes) = QualificationLog.read(log, since: started)
                 var data = report
                 data["phase"] = phase
+                data["baselineResultsRecorded"] = baselineResultsRecorded
                 data["seconds"] = -started.timeIntervalSinceNow
                 data["results"] = rows + probes.map { $0 as [String: Any] }
                 data["runtime"] = runtime ?? "unknown"
@@ -112,12 +114,17 @@ enum SystemQualification {
                 let (runtime, probes) = QualificationLog.read(log, since: started)
                 let previous = pending["results"] as? [[String: Any]] ?? []
                 pending["results"] = previous.filter { $0["source"] as? String != "runtime" } + probes.map { $0 as [String: Any] }
+                if phase == RuntimePhase.hooks.title {
+                    var results = pending["results"] as? [[String: Any]] ?? []
+                    results.append(["name": phase, "status": "BLOCKED", "reason": "Runtime call has yet to return"])
+                    pending["results"] = results
+                }
                 if let runtime = runtime { pending["runtime"] = runtime }
                 pending["runtimeCheckpoints"] = log
                 if let data = try? JSONSerialization.data(withJSONObject: pending, options: [.prettyPrinted, .sortedKeys]) {
                     try? data.write(to: watchdogFile, options: .atomic)
                 }
-                DispatchQueue.main.async { progress("\(phase) is still running. If it stays here, restart the guest and share Diagnostics.") }
+                DispatchQueue.main.async { progress("\(phase) is still running. Use Share Logs to export the last checkpoint.") }
             }
             watchdog.resume()
             do {
@@ -169,12 +176,19 @@ enum SystemQualification {
                 }
 
                 var hostHealthy = true
-                for phase in [RuntimePhase.core, .graphics, .hooks] {
+                for phase in [RuntimePhase.core, .graphics] {
                     if hostHealthy {
                         hostHealthy = try runProbe(phase)
                     } else {
                         rows.append(["name": phase.title, "status": "SKIPPED", "reason": "Native host call failed"])
                     }
+                }
+                baselineResultsRecorded = true
+                if hostHealthy {
+                    // runProbe publishes the completed baseline in the report before running hooks.
+                    _ = try runProbe(.hooks)
+                } else {
+                    rows.append(["name": RuntimePhase.hooks.title, "status": "SKIPPED", "reason": "Native host call failed"])
                 }
                 watchdog.cancel()
                 let report = try finish()

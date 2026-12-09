@@ -94,12 +94,19 @@ public static class IosSelfTest
         return failures == 0 ? 0 : 1;
     }
 
+    private const string SelfTestHookKey = "IosSelfTest::TargetMethod(System.Int32)";
+
     private static int RunHookProbes()
     {
         int failures = 0;
         Stage("prepared-hooks");
         try
         {
+            Stage("prepared-hook-register");
+            ManagedHookSlot.RegisterPrepared(SelfTestHookKey, typeof(SelfTestSlotBinder));
+            Stage("prepared-hook-baseline");
+            RequireHookResult(21);
+            Stage("prepared-hook-exercise");
             VerifyManagedHookSlot();
             Record("Prepared managed hooks", "PASS");
         }
@@ -107,6 +114,18 @@ public static class IosSelfTest
         {
             failures++;
             RecordFailure("Prepared managed hooks", ex);
+        }
+
+        Stage("unsupported-hook-diagnostics");
+        try
+        {
+            VerifyUnsupportedHooks();
+            Record("Unsupported hook diagnostics", "PASS");
+        }
+        catch (Exception ex)
+        {
+            failures++;
+            RecordFailure("Unsupported hook diagnostics", ex);
         }
 
         Stage("runtime-detours");
@@ -266,82 +285,65 @@ public static class IosSelfTest
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void VerifyManagedHookSlot()
     {
-        const string key = "IosSelfTest::TargetMethod(System.Int32)";
-        ManagedHookSlot.ResetAll();
+        Stage("prepared-hook-create-delegates");
+        Func<Func<int, int>, int, int> add100 = AddHundred;
+        Func<Func<int, int>, int, int> add10 = AddTen;
         try
         {
-            Stage("prepared-hook-register");
-            ManagedHookSlot.RegisterPrepared(key, typeof(SelfTestSlotBinder));
-            int baseline = SelfTestSlotBinder.Call(20);
-            if (baseline != 21)
-            {
-                throw new InvalidOperationException("ManagedHookSlot baseline did not return 21.");
-            }
-
-            Func<Func<int, int>, int, int> add100 = (orig, x) => orig(x) + 100;
-            Func<Func<int, int>, int, int> add10 = (orig, x) => orig(x) + 10;
-
             Stage("prepared-hook-first-add");
-            ManagedHookSlot.Add(key, add100);
-            int hooked = SelfTestSlotBinder.Call(20);
-            if (hooked != 121)
-            {
-                throw new InvalidOperationException("ManagedHookSlot hooked did not return 121.");
-            }
-
-            ManagedHookSlot.Add(key, add10);
-            int chained = SelfTestSlotBinder.Call(20);
-            if (chained != 131)
-            {
-                throw new InvalidOperationException("ManagedHookSlot chained did not return 131.");
-            }
-
-            ManagedHookSlot.Remove(key, add10);
-            int removed = SelfTestSlotBinder.Call(20);
-            if (removed != 121)
-            {
-                throw new InvalidOperationException("ManagedHookSlot removed did not return 121.");
-            }
-
-            ManagedHookSlot.ClearAll();
-            int cleared = SelfTestSlotBinder.Call(20);
-            if (cleared != 21)
-            {
-                throw new InvalidOperationException("ManagedHookSlot cleared did not return 21.");
-            }
-
-            Stage("prepared-hook-reject-unprepared");
-            // Confirm unprepared AddForMethod rejects cleanly and unsupported IL modification is reported to the caller.
-            var method = typeof(IosSelfTest).GetMethod(
-                nameof(TargetMethod),
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-            bool rejected = false;
-            try
-            {
-                ManagedHookSlot.AddForMethod(method, add100);
-            }
-            catch (PlatformNotSupportedException)
-            {
-                rejected = true;
-            }
-            if (!rejected)
-            {
-                throw new InvalidOperationException("ManagedHookSlot.AddForMethod did not reject unprepared target");
-            }
-
-            try
-            {
-                ManagedHookSlot.SkipModify(method, null);
-                throw new InvalidOperationException("Unsupported IL modification reported success");
-            }
-            catch (PlatformNotSupportedException) { }
+            ManagedHookSlot.Add(SelfTestHookKey, add100);
+            Stage("prepared-hook-first-call");
+            RequireHookResult(121);
+            Stage("prepared-hook-chain");
+            ManagedHookSlot.Add(SelfTestHookKey, add10);
+            RequireHookResult(131);
+            Stage("prepared-hook-remove");
+            ManagedHookSlot.Remove(SelfTestHookKey, add10);
+            RequireHookResult(121);
         }
         finally
         {
-            ManagedHookSlot.ResetAll();
+            Stage("prepared-hook-cleanup");
+            ManagedHookSlot.Remove(SelfTestHookKey, add10);
+            ManagedHookSlot.Remove(SelfTestHookKey, add100);
         }
+        Stage("prepared-hook-restored");
+        RequireHookResult(21);
+    }
+
+    private static void RequireHookResult(int expected)
+    {
+        if (SelfTestSlotBinder.Call(20) != expected)
+            throw new InvalidOperationException("Prepared hook returned an unexpected value.");
+    }
+
+    private static int AddHundred(Func<int, int> original, int value) => original(value) + 100;
+    private static int AddTen(Func<int, int> original, int value) => original(value) + 10;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void VerifyUnsupportedHooks()
+    {
+        Stage("unsupported-hook-target");
+        var method = typeof(IosSelfTest).GetMethod(nameof(TargetMethod),
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        Stage("unsupported-hook-reject-unprepared");
+        try
+        {
+            ManagedHookSlot.AddForMethod(method, (Func<Func<int, int>, int, int>)AddHundred);
+            throw new InvalidOperationException("Unprepared target reported success.");
+        }
+        catch (PlatformNotSupportedException) { }
+
+        Stage("unsupported-hook-reject-il");
+        try
+        {
+            ManagedHookSlot.SkipModify(method, null);
+            throw new InvalidOperationException("Unsupported IL modification reported success.");
+        }
+        catch (PlatformNotSupportedException) { }
     }
 
     private static class SelfTestSlotBinder
@@ -350,7 +352,8 @@ public static class IosSelfTest
 
         private static void Initialize()
         {
-            ManagedHookSlot.For("IosSelfTest::TargetMethod(System.Int32)").BindPublished(
+            Stage("prepared-hook-bind");
+            ManagedHookSlot.For(SelfTestHookKey).BindPublished(
                 (Func<int, int>)TargetMethod,
                 static (prev, hook) =>
                 {
