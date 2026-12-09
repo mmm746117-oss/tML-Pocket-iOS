@@ -572,6 +572,10 @@ final class IosLauncherState {
         let terrariaVal: Any = jsonNullable(hasContent ? "Resource inventory detected" : nil)
         let terrariaSourceVal: Any = jsonNullable(hasContent ? savedSource : nil)
         let tmlVal: Any = jsonNullable(tmlVer)
+        let artwork = mobilePreparationReport("artwork/artwork.json")
+        let mobileImages = ["directImages", "atlasImages", "namedAtlasAliases"].reduce(0) {
+            $0 + (artwork[$1] as? Int ?? 0)
+        }
 
         let localeId = Locale.preferredLanguages.first ?? "en"
         return [
@@ -584,6 +588,8 @@ final class IosLauncherState {
             "qualificationTmlTag": TmlReleaseProfile.baselineTag,
             "qualificationTerrariaVersion": TmlReleaseProfile.baselineTerraria,
             "mobileSoundEffects": mobileSoundEffectCount(),
+            "mobileImages": mobileImages,
+            "mobileUnresolvedImages": artwork["unresolvedImages"] as? Int ?? 0,
             "launchMessage": statusMessage,
             "message": statusMessage,
             "progress": progressPercent,
@@ -774,9 +780,14 @@ final class IosLauncherState {
     }
 
     func importLocalFiles(kind: String, urls: [URL], progress: @escaping (String, Int) -> Void) throws {
+        cancelFlag = false
+        if kind == "terraria-mobile-artwork" {
+            try prepareMobileArtwork(progress: progress)
+            notifySnapshotChanged()
+            return
+        }
         guard !urls.isEmpty else { return }
         let fm = FileManager.default
-        cancelFlag = false
 
         if Self.isMobileTerrariaIpaImport(kind: kind, urls: urls) {
             guard urls.count == 1, let url = urls.first, ["ipa", "zip"].contains(url.pathExtension.lowercased()) else {
@@ -861,16 +872,48 @@ final class IosLauncherState {
     }
 
     private func mobileSoundEffectCount() -> Int {
-        let report = preparedMobileDir.appendingPathComponent("preparation.json")
-        guard let data = try? Data(contentsOf: report),
-              let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return 0 }
-        return payload["soundEffects"] as? Int ?? 0
+        mobilePreparationReport("preparation.json")["soundEffects"] as? Int ?? 0
     }
 
-    private func prepareMobileTerraria(_ archive: URL, progress: @escaping (String, Int) -> Void) throws {
+    private func mobilePreparationReport(_ path: String) -> [String: Any] {
+        let report = preparedMobileDir.appendingPathComponent(path)
+        guard let data = try? Data(contentsOf: report),
+              let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return payload
+    }
+
+    private func prepareMobileArtwork(progress: @escaping (String, Int) -> Void) throws {
+        guard mobileSoundEffectCount() > 0 else {
+            throw ZipExtractor.ZipError.invalidArchive("Import the Build 993 IPA first.")
+        }
+        guard let layout = Bundle.main.url(forResource: "pocket-reference-artwork", withExtension: "tsv") else {
+            throw ZipExtractor.ZipError.ioError("Artwork reference inventory is missing")
+        }
         let fm = FileManager.default
-        let destination = preparedMobileDir
-        let imports = destination.deletingLastPathComponent()
+        let savedSource = preparedMobileDir.appendingPathComponent("source", isDirectory: true)
+        let archive = savedSource.appendingPathComponent("data.unity3d")
+        let properties = try archive.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard properties.isRegularFile == true, properties.isSymbolicLink != true,
+              let size = properties.fileSize, (1...256 * 1024 * 1024).contains(size) else {
+            throw ZipExtractor.ZipError.invalidArchive("Stored Unity archive is unavailable. Import the IPA again.")
+        }
+        try MobileTerrariaProfile.validateInfo(at: savedSource.appendingPathComponent("Info.plist"))
+
+        let staging = try makeMobileStaging()
+        defer { try? fm.removeItem(at: staging) }
+        try fm.copyItem(at: archive, to: staging.appendingPathComponent("data.unity3d"))
+        let artwork = staging.appendingPathComponent("artwork", isDirectory: true)
+        try MobileTerrariaPreparation.prepare(sources: staging, output: artwork, artworkLayout: layout,
+            cancelled: { self.cancelFlag }, progress: progress)
+        guard !cancelFlag else { throw ZipExtractor.ZipError.cancelled }
+        try replaceMobilePreparation(artwork, at: preparedMobileDir.appendingPathComponent("artwork", isDirectory: true))
+        appendLog("[Import] Prepared mobile artwork and fonts. See Imports/TerrariaMobile/artwork/image-coverage.tsv for the remaining reference gaps.")
+        progress("Mobile artwork preparation complete", 100)
+    }
+
+    private func makeMobileStaging() throws -> URL {
+        let fm = FileManager.default
+        let imports = preparedMobileDir.deletingLastPathComponent()
         try fm.createDirectory(at: imports, withIntermediateDirectories: true)
         let prefix = ".partial-terraria-mobile-"
         for old in (try? fm.contentsOfDirectory(at: imports, includingPropertiesForKeys: nil)) ?? [] {
@@ -880,8 +923,14 @@ final class IosLauncherState {
             }
         }
         let staging = imports.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
-        let sources = staging.appendingPathComponent("source", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        return staging
+    }
+
+    private func prepareMobileTerraria(_ archive: URL, progress: @escaping (String, Int) -> Void) throws {
+        let fm = FileManager.default
+        let staging = try makeMobileStaging()
+        let sources = staging.appendingPathComponent("source", isDirectory: true)
         defer { try? fm.removeItem(at: staging) }
 
         try withReadableFile(archive) { readable in
@@ -892,11 +941,18 @@ final class IosLauncherState {
         }
         guard !cancelFlag else { throw ZipExtractor.ZipError.cancelled }
         try MobileTerrariaProfile.validateInfo(at: sources.appendingPathComponent("Info.plist"))
-        try MobileTerrariaAudio.prepare(sources: sources, output: staging, cancelled: { self.cancelFlag }, progress: progress)
+        try MobileTerrariaPreparation.prepare(sources: sources, output: staging, cancelled: { self.cancelFlag }, progress: progress)
         try fm.removeItem(at: sources.appendingPathComponent("unity-unpacked"))
         try fm.removeItem(at: sources.appendingPathComponent("unity-index"))
         guard !cancelFlag else { throw ZipExtractor.ZipError.cancelled }
 
+        try replaceMobilePreparation(staging, at: preparedMobileDir)
+        appendLog("[Import] Prepared \(mobileSoundEffectCount()) sound effects in Imports/TerrariaMobile. The desktop Content installation is pending.")
+        progress("Mobile sound effects prepared", 100)
+    }
+
+    private func replaceMobilePreparation(_ staging: URL, at destination: URL) throws {
+        let fm = FileManager.default
         if fm.fileExists(atPath: destination.path) {
             guard renameatx_np(AT_FDCWD, staging.path, AT_FDCWD, destination.path, UInt32(RENAME_SWAP)) == 0 else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -904,8 +960,6 @@ final class IosLauncherState {
         } else {
             try fm.moveItem(at: staging, to: destination)
         }
-        appendLog("[Import] Prepared \(mobileSoundEffectCount()) sound effects in Imports/TerrariaMobile. The desktop Content installation is pending.")
-        progress("Mobile sound effects prepared", 100)
     }
 
     private func publishFile(_ source: URL, to destination: URL) throws {

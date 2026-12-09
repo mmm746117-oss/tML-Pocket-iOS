@@ -529,6 +529,9 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
                 replyErr(id, message: error.localizedDescription)
             }
 
+        case "terraria.mobile.artwork":
+            runImport(kind: "terraria-mobile-artwork", urls: [], requestId: id)
+
         case "import.pick":
             // A picker that has disappeared without a delegate callback must not lock future imports.
             if pendingPickRequestId != nil && presentedViewController == nil {
@@ -629,6 +632,8 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
     private func runImport(kind: String, urls: [URL], requestId: String, cleanupTempCopies: Bool = false) {
         guard !state.busy && !launching else { replyErr(requestId, message: "An operation is already running"); return }
         let mobileIpa = IosLauncherState.isMobileTerrariaIpaImport(kind: kind, urls: urls)
+        let mobileArtwork = kind == "terraria-mobile-artwork"
+        let title = mobileArtwork ? "Preparing artwork" : "Importing"
         state.busy = true
         state.operation = "import"
         state.statusMessage = "Importing \(kind)..."
@@ -636,8 +641,8 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         state.lastError = nil
         lastProgressSnapshotTime = 0
         pushSnapshot()
-        updateStartupOverlay(title: "Importing", detail: "Reading \(urls.first?.lastPathComponent ?? kind)...",
-                             progress: 0, allowsCancellation: mobileIpa)
+        let detail = mobileArtwork ? "Reading stored mobile resources…" : "Reading \(urls.first?.lastPathComponent ?? kind)…"
+        updateStartupOverlay(title: title, detail: detail, progress: 0, allowsCancellation: mobileIpa || mobileArtwork)
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
@@ -651,8 +656,8 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
                     DispatchQueue.main.async {
                         self.state.statusMessage = msg
                         self.state.progressPercent = pct
-                        self.updateStartupOverlay(title: "Importing", detail: msg, progress: pct,
-                                                  allowsCancellation: mobileIpa)
+                        self.updateStartupOverlay(title: title, detail: msg, progress: pct,
+                                                  allowsCancellation: mobileIpa || mobileArtwork)
                         self.pushThrottledProgressSnapshot()
                     }
                 }

@@ -37,6 +37,13 @@ struct Required {
     int width, height;
 };
 
+std::string mobileResourcePath(const std::string &name)
+{
+    auto path = "content/" + name.substr(0, name.size() - 4);
+    for (auto &c : path) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return path;
+}
+
 std::vector<Required> inventory(const fs::path &path)
 {
     std::ifstream input(path, std::ios::binary);
@@ -543,6 +550,153 @@ int tml_fsb5_sound_xnb(const void *source, size_t size, const char *destination)
 #endif
 
 #ifdef TML_CONVERTER_IOS_IMPORT
+namespace {
+// The supplied inventory is reference metadata. A dimension match alone does
+// not certify Terraria version parity or identify otherwise unnamed sprites.
+struct ImageMatch {
+    const Region *region = nullptr;
+    bool sawName = false;
+    bool ambiguous = false;
+};
+
+ImageMatch exactAtlasMatch(const UnityResources &unity, const Regions &regions,
+    const Required &item, uint32_t id)
+{
+    ImageMatch match;
+    const auto found = regions.find(id);
+    if (found == regions.end()) return match;
+    match.sawName = true;
+    for (const auto &region : found->second) {
+        if (!unity.assets.contains(region.sheet) || region.width * region.divisor != item.width ||
+                region.height * region.divisor != item.height) continue;
+        if (match.region) return {nullptr, true, true};
+        match.region = &region;
+    }
+    return match;
+}
+}
+
+extern "C" __attribute__((visibility("default")))
+int tml_prepare_ios_art(const char *workspace, const char *layout, const char *output,
+    int (*progress)(const char *, int, int, void *), void *context, char *error, size_t errorSize) noexcept
+{
+    const auto notify = [&](const char *phase, int completed, int total) {
+        require(!progress || progress(phase, completed, total, context) == 0, "Conversion cancelled");
+    };
+    try {
+        require(workspace && layout && output, "Missing mobile artwork workspace or reference inventory");
+        const auto required = inventory(layout);
+        require(required.size() <= 20000, "Too many artwork inventory rows");
+        std::set<std::string> unique;
+        uint64_t estimatedBytes = 0;
+        for (const auto &item : required) {
+            require(item.path.starts_with("Images/") && item.path.ends_with(".xnb") &&
+                item.width > 0 && item.height > 0 && uint64_t(item.width) * item.height <= 8192ull * 8192 &&
+                item.path.find("//") == std::string::npos && item.path.find("/.") == std::string::npos &&
+                std::ranges::all_of(item.path, [](unsigned char c) {
+                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                        c == '_' || c == '-' || c == '/' || c == ' ' || c == '.';
+                }) && unique.insert(mobileResourcePath(item.path)).second, "Invalid or duplicate artwork inventory row");
+            estimatedBytes += uint64_t(item.width) * item.height * 4 + 256;
+        }
+        require(estimatedBytes <= (3ull << 30), "Artwork reference exceeds the output size limit");
+        fs::create_directories(output);
+        require(fs::space(output).available >= estimatedBytes, "Insufficient storage for converted artwork");
+        const fs::path destination(output);
+        UnityResources unity(workspace, notify, false);
+        require(unity.isIos2019(), "Expected iOS Unity 2019.4.15f1 / serialized v21 resources");
+        require(fs::space(output).available >= estimatedBytes, "Insufficient storage after unpacking Unity resources");
+        const auto regions = readAtlasRegions(unity);
+
+        struct Work { const Required *item; const Region *region; bool alias; };
+        std::map<std::string, std::vector<Work>> sheets;
+        auto coverage = outputFile(destination / "image-coverage.tsv");
+        coverage << "Path\tStatus\n";
+        int done = 0, direct = 0, atlas = 0, aliases = 0, unresolved = 0;
+        const int total = static_cast<int>(required.size());
+        auto mark = [&](const Required &item, const char *status) {
+            coverage << item.path << '\t' << status << '\n';
+            notify("images", ++done, total);
+        };
+        const auto saveImage = [&](const Required &item, Image image) {
+            writeXnb(destination / item.path, textureReaders, texturePayload(std::move(image)), false);
+        };
+
+        for (const auto &item : required) {
+            notify("images", done, total);
+            bool sawName = false;
+            if (auto directAsset = unity.assets.find(mobileResourcePath(item.path));
+                directAsset != unity.assets.end() && directAsset->second.type == UnityAsset::Texture) {
+                auto image = unity.texture(directAsset->second);
+                if (image.width == item.width && image.height == item.height) {
+                    saveImage(item, std::move(image));
+                    ++direct;
+                    if (direct % 32 == 0) unity.releaseResidentPages();
+                    mark(item, "direct");
+                    continue;
+                }
+                sawName = true;
+            }
+            const auto relative = fs::path(item.path.substr(7)).replace_extension(".png");
+            auto match = exactAtlasMatch(unity, regions, item, key(relative.generic_string()));
+            sawName |= match.sawName;
+            if (!match.region && !match.ambiguous && relative.has_parent_path()) {
+                match = exactAtlasMatch(unity, regions, item, key(relative.filename().string()));
+                sawName |= match.sawName;
+            }
+            bool alternate = false;
+            if (!match.region && !match.ambiguous) {
+                if (const auto found = std::ranges::find(atlasAliases, item.path, &AtlasAlias::desktopPath);
+                    found != std::end(atlasAliases)) {
+                    match = exactAtlasMatch(unity, regions, item, key(std::string(found->mobilePath)));
+                    alternate = match.region != nullptr;
+                    sawName |= match.sawName;
+                }
+            }
+            if (match.region) {
+                sheets[match.region->sheet].push_back(Work{&item, match.region, alternate});
+            } else {
+                ++unresolved;
+                mark(item, match.ambiguous ? "ambiguous" : sawName ? "dimensions-or-sheet" : "missing");
+            }
+        }
+        for (const auto &[path, jobs] : sheets) {
+            notify("images", done, total);
+            const auto sheet = loadAtlas(unity, path);
+            unity.releaseResidentPages();
+            for (const auto &job : jobs) {
+                saveImage(*job.item, unpackSprite(sheet, *job.region));
+                if (job.alias) ++aliases;
+                else ++atlas;
+                mark(*job.item, job.alias ? "named-atlas-alias" : "atlas");
+            }
+        }
+        coverage.close();
+        constexpr std::array<std::string_view, 5> fonts{
+            "Combat_Crit", "Combat_Text", "Death_Text", "Item_Stack", "Mouse_Text"};
+        for (size_t i = 0; i < fonts.size(); ++i) {
+            notify("fonts", static_cast<int>(i), static_cast<int>(fonts.size()));
+            const auto name = std::string(fonts[i]);
+            const auto target = "Fonts/" + name + ".xnb";
+            writeXnb(destination / target, fontReaders, fontPayload(unity, mobileResourcePath(target)), false);
+        }
+        notify("fonts", static_cast<int>(fonts.size()), static_cast<int>(fonts.size()));
+        const auto report = "{\"profile\":\"ios-build993\",\"status\":\"partial\",\"referenceImages\":" +
+            std::to_string(total) + ",\"directImages\":" + std::to_string(direct) + ",\"atlasImages\":" +
+            std::to_string(atlas) + ",\"namedAtlasAliases\":" + std::to_string(aliases) +
+            ",\"unresolvedImages\":" + std::to_string(unresolved) + ",\"fonts\":" +
+            std::to_string(fonts.size()) + ",\"desktopContentPublished\":false}\n";
+        save(destination / "artwork.json", View(reinterpret_cast<const uint8_t *>(report.data()), report.size()));
+        return 0;
+    } catch (const std::exception &failure) {
+        if (error && errorSize) std::snprintf(error, errorSize, "%s", failure.what());
+        return -1;
+    } catch (...) {
+        if (error && errorSize) std::snprintf(error, errorSize, "%s", "Unexpected native conversion error");
+        return -1;
+    }
+}
+
 extern "C" __attribute__((visibility("default")))
 int tml_prepare_ios_sounds(const char *workspace, const char *output,
     int (*progress)(const char *, int, int, void *), void *context, char *error, size_t errorSize) noexcept
@@ -680,8 +834,7 @@ std::string convert(const fs::path &workspace, const fs::path &output, const Pro
     for (size_t i = 0; i < required.size(); ++i) {
         progress("assets", i, required.size());
         const auto &item = required[i];
-        auto mobile = "content/" + item.path.substr(0, item.path.size() - 4);
-        for (auto &c : mobile) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        const auto mobile = mobileResourcePath(item.path);
         const auto asset = unity.assets.find(mobile);
         try {
             if (item.path.starts_with("Images/")) {

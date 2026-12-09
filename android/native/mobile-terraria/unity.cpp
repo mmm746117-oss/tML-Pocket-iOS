@@ -27,6 +27,12 @@ MappedFile::~MappedFile()
     munmap(const_cast<uint8_t *>(data.data()), data.size());
 }
 
+void MappedFile::releaseResidentPages() const noexcept
+{
+    // The mapped file is read-only. Subsequent reads can fault the same pages back in.
+    madvise(const_cast<uint8_t *>(data.data()), data.size(), MADV_DONTNEED);
+}
+
 namespace {
 struct Block { uint32_t size, packed; uint16_t flags; };
 struct Entry { uint64_t offset, size; std::string name; };

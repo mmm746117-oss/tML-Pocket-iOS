@@ -195,7 +195,7 @@ xcrun --sdk iphoneos swiftc \
     -lterraria_converter -lcompression -lz \
     "${REPO_ROOT}/ios/app/AppDelegate.swift" \
     "${REPO_ROOT}/ios/app/IosLauncherState.swift" \
-    "${REPO_ROOT}/ios/app/MobileTerrariaAudio.swift" \
+    "${REPO_ROOT}/ios/app/MobileTerrariaPreparation.swift" \
     "${REPO_ROOT}/ios/app/WebLauncherViewController.swift" \
     "${REPO_ROOT}/ios/app/LauncherViewController.swift" \
     "${REPO_ROOT}/ios/app/TmodHeader.swift" \
@@ -206,7 +206,7 @@ xcrun --sdk iphoneos swiftc \
     -o "${APP_DIR}/tMLPocket"
 
 cp "${TEST_DIR}/fixtures/deflated.zip" "${APP_DIR}/qualification.zip"
-python3 ios/scripts/make-content-inventory.py "${APP_DIR}/pocket-desktop-inventory-v1.txt"
+python3 ios/scripts/make-content-inventory.py "${APP_DIR}/pocket-desktop-inventory-v1.txt" "${APP_DIR}/pocket-reference-artwork.tsv"
 cp -f "${REPO_ROOT}/ios/app/Info.plist" "${APP_DIR}/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :TMLCommit string $(git rev-parse HEAD)" "${APP_DIR}/Info.plist"
 if [[ -n "${IOS_BUILD_NUMBER:-}" ]]; then

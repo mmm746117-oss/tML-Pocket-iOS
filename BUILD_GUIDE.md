@@ -23,6 +23,8 @@ npm --prefix ui/launcher run build -- --mode ios
 
 ## Private Build 993 resource qualification
 
+Once the 775 sound effects are prepared, select **Prepare artwork and fonts** on the same card. It reuses the stored Unity archive. Allow around 2.6 GB of free space during the first artwork pass. Look in `Documents/Imports/TerrariaMobile/artwork` for the matched image and font XNBs, `artwork.json` and `image-coverage.tsv`. Artwork uses the bundled reference dimensions and stays in the preparation directory. Audio and desktop Content installations are preserved if artwork preparation is interrupted or fails.
+
 On iPad open **Games → Terraria PE → Import Terraria IPA** and select the owned Terraria Mobile 1.4.4.9 IPA for Build 993. The importer also accepts a ZIP that retains the original `Payload` layout. It stages only the two resource streams and the version plist, then converts sound effects locally. **Cancel import** discards staging. A successful result appears in `Documents/Imports/TerrariaMobile` with the source files, source-named XNBs and `preparation.json`. This directory is partial output and cannot launch the game. The imported IPA can stay in Files. Keep the output private.
 
 Place owned `data.unity3d` and `resources.resource` into a disposable working directory outside the repository. Use the host converter build above. The Unity inspector writes unpacked scratch files to that directory. Keep the original exports separately.
@@ -39,6 +41,13 @@ To exercise the generated first XNB through the official release's FNA reader an
 
 ```sh
 bash tools/qualify-fna-sound.sh tModLoader.zip /path/to/private-scratch/first.xnb 242176 44100
+```
+
+To reproduce the artwork pass in an empty private output directory, generate the same reference layout as the IPA build.
+
+```sh
+python3 ios/scripts/make-content-inventory.py /path/to/private-scratch/required.txt /path/to/private-scratch/artwork.tsv
+build/portable/converter_smoke --prepare-ios-art /path/to/private-scratch /path/to/private-scratch/artwork.tsv /path/to/fresh-private-artwork
 ```
 
 The host test uses SDL's dummy audio device. To include the repository's Android reference image dimensions in the iOS source audit, append `android/app/src/main/res/raw/pe_texture_layout.tsv` to the `--inspect-owned-ios` command. Its counts describe paths and dimensions in that reference list. Compare against an owned matching desktop release before using the list as a complete compatibility gate.

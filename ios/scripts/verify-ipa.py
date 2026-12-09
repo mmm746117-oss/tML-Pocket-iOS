@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(sys.argv[1]) as ipa:
         need((libs / (name + ".dylib")).is_file(), f"Missing {name}")
     for name in ("ui/index.html", "runtime/bcl/System.Private.CoreLib.dll", "launcher/MobileLauncher.Host.dll",
                  "launcher/MobileLauncher.Ios.dll", "launcher/MobileLauncher.Bootstrap.dll", "qualification.zip",
-                 "pocket-desktop-inventory-v1.txt"):
+                 "pocket-desktop-inventory-v1.txt", "pocket-reference-artwork.tsv"):
         need((app / name).stat().st_size > 0, f"Missing {name}")
     for image in [app / info["CFBundleExecutable"], *sorted(libs.glob("*.dylib"))]:
         need(run("xcrun", "lipo", str(image), "-archs") == "arm64", f"Unexpected architecture in {image.name}")

@@ -45,6 +45,12 @@ export function NativeGamesPage() {
       if (imported) notify('Sound effects converted. Full Terraria Content is still required to launch.');
     }).catch((failure: Error) => notify(failure.message));
   };
+  const prepareMobileArtwork = () => {
+    closeDialog(false);
+    void nativeRequest('terraria.mobile.artwork').then(() => {
+      notify('Artwork prepared. The coverage report is in Imports/TerrariaMobile/artwork.');
+    }).catch((failure: Error) => notify(failure.message));
+  };
   const [library, setLibrary] = useState<'terraria' | 'tml'>('terraria');
   const [gogAccount, setGogAccount] = useState<{ phase: string; owned: boolean } | null>(null);
   const gogOwned = gogAccount?.phase === 'ready' && gogAccount.owned;
@@ -125,9 +131,10 @@ export function NativeGamesPage() {
       if (isIos) {
         openDialog({
           title: 'Terraria mobile on iOS',
-          description: 'Prepare sound effects from your Terraria Mobile 1.4.4.9 Build 993 IPA. A complete desktop Content set is still needed to launch.',
+          description: 'Prepare resources from your Terraria Mobile 1.4.4.9 Build 993 IPA. Artwork verification, music, and installation verification are still required for an IPA-only launch.',
           actions: <>
             <Button disabled={nativeState?.busy} onClick={importMobileIpa}>Import Terraria IPA</Button>
+            {!!nativeState?.mobileSoundEffects && <Button disabled={nativeState.busy} onClick={prepareMobileArtwork}>Prepare artwork and fonts</Button>}
             <Button disabled={nativeState?.busy} onClick={importConvertedMobileContent}>Import desktop Content</Button>
           </>,
         });
@@ -213,13 +220,16 @@ export function NativeGamesPage() {
                 const installed = installedEditions.find(
                   (edition) => edition.source === source,
                 );
+                const mobilePreparation = isIos && source === 'android';
                 const disabled = !nativeState || nativeState.busy;
                 return (
                   <article className="terraria-edition" data-edition={source} key={source}>
                     <header className="edition-heading">
                       <h3><img className="edition-brand" src={source === 'android' ? './edition-icons/terraria-mobile-store.jpg' : `./edition-icons/${source}-brand.svg`} alt="" />{label}</h3>
                       <div className="edition-status">
-                        <span>{installed?.version || t('未安装')}</span>
+                        <span>{installed?.version || (mobilePreparation && nativeState?.mobileSoundEffects
+                          ? 'Partial resources prepared'
+                          : t('未安装'))}</span>
                         <Button disabled={disabled} onClick={() => {
                           if (!installed) { install(source); return; }
                           openDialog({ title: label, description: installed.version,
@@ -230,7 +240,7 @@ export function NativeGamesPage() {
                               <Button onClick={() => { closeDialog(false); install(source); }}>{t('重新安装')}</Button>
                               <Button onClick={() => openDialog({title: t('卸载 {source} 版 Terraria', {source: label}), description: t('删除此版本的游戏资源。存档和模组会保留。'), actions: <><Button onClick={() => closeDialog()}>{t('取消')}</Button><Button onClick={() => { closeDialog(false); changeEdition('terraria.uninstall', source); }}>{t('卸载')}</Button></>})}>{t('卸载')}</Button>
                             </div> });
-                        }}>{t(installed ? '管理' : '安装游戏')}</Button>
+                        }}>{!installed && mobilePreparation ? 'Mobile resources' : t(installed ? '管理' : '安装游戏')}</Button>
                       </div>
                     </header>
                     {source === 'android' && isIos ? (
@@ -241,9 +251,14 @@ export function NativeGamesPage() {
                         <Button className="edition-action" disabled={disabled} onClick={importConvertedMobileContent}>
                           <EditionIcon name="folder" />Import desktop Content
                         </Button>
-                        <small className="edition-hint" role="status">{nativeState?.mobileSoundEffects
-                          ? `${nativeState.mobileSoundEffects} sound effects prepared. Full Content is still required to launch.`
-                          : 'Mobile sound-effect conversion for Build 993.'}</small>
+                        {!!nativeState?.mobileSoundEffects && <Button className="edition-action" disabled={disabled} onClick={prepareMobileArtwork}>
+                          <EditionIcon name="folder" />Prepare artwork and fonts
+                        </Button>}
+                        <small className="edition-hint" role="status">{nativeState?.mobileImages
+                          ? `${nativeState.mobileImages} images prepared. ${nativeState.mobileUnresolvedImages} image gaps remain in the reference inventory.`
+                          : nativeState?.mobileSoundEffects
+                            ? `${nativeState.mobileSoundEffects} sound effects prepared. Prepare artwork next.`
+                            : 'Mobile resource preparation for Build 993.'}</small>
                       </>
                     ) : source === 'android' ? (
                       <>

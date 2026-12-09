@@ -71,6 +71,7 @@ export function nativeRequest<T = unknown>(method: string, params: object = {}):
               'state',
               'import',
               'import.pick',
+              'terraria.mobile.artwork',
               'launch',
               'backups.create',
               'backups.restore',

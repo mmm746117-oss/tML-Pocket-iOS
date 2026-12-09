@@ -20,6 +20,7 @@ xcrun vtool -show-build "${LIB}" | tee "${BUILD}/device-build-info.txt"
 grep -Eq 'platform[[:space:]]+IOS([[:space:]]|$)' "${BUILD}/device-build-info.txt"
 xcrun nm -gU "${LIB}" | grep '_tml_converter_synthetic_smoke$'
 xcrun nm -gU "${LIB}" | grep '_tml_prepare_ios_sounds$'
+xcrun nm -gU "${LIB}" | grep '_tml_prepare_ios_art$'
 xcrun otool -L "${LIB}" | tee "${BUILD}/device-dependencies.txt"
 if tail -n +3 "${BUILD}/device-dependencies.txt" | grep -Ev '^[[:space:]]+(/usr/lib/|/System/Library/Frameworks/)'; then
     echo "Unexpected non-system dependency" >&2
