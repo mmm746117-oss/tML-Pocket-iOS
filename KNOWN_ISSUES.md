@@ -1,0 +1,21 @@
+# Known issues and troubleshooting
+
+| Symptom | Evidence and next diagnostic |
+| --- | --- |
+| No installed Terraria app found | Use the Files picker with owned exported resources. Raw App Store app inspection is unavailable. |
+| Content import rejected | Read the missing/invalid path list and compare the selected edition and release. A partial export or raw Unity assets cannot satisfy the desktop inventory. |
+| Four existing images fail preflight after an earlier launch | Older validators required the inventory's exact capitalization for `TIles_650.xnb`, `gore_240.xnb`, and `projectile_179.xnb` / `projectile_618.xnb`. tModLoader can rename these files to canonical casing. The updated preflight accepts both spellings while checking the same headers and sizes. Keep the existing ZIP and try the updated launcher before importing again. |
+| Unsure which imported resources are active | Games → Terraria shows the selected desktop Content and Windows executable paths. The mobile IPA preparation is stored separately and is not selected by desktop launch discovery. Share Logs includes the same selection and preflight failures. |
+| Remove IPA control missing in an older build | The updated Games → Terraria page provides Remove mobile IPA resources with confirmation. It preserves desktop resources, tModLoader, saves, mods, settings, and source archives. |
+| Old installation disappeared on a historical build | Preserve any games/.backup-* directories before changing the installation. Earlier versions used anonymous backups. New imports swap the live and staged directories atomically. |
+| UnknownVerificationOS on an older build | The current No-JIT preparation supports the pinned v2025.12.3.0 verifier with imported Windows Terraria 1.4.4.9 files. Update the launcher and keep the complete desktop import, including its executable. The original upstream hashes still determine acceptance; mere file presence is not proof of ownership. Other verifier layouts require explicit compatibility support. |
+| Missing modDependency / unsupported IL modification | Check the exact .tmod release and dependency set. Use a test profile; a skipped mechanic invalidates the gameplay qualification. |
+| Runtime reports initialization failure | Export the JSON report. Record runtime selection, JIT probe status, build and process memory; restart fully before changing runtime mode. |
+| Runner never acquired | Inspect the Actions check annotation. Retry on a listed alternative host when available. Source edits do not resolve capacity incidents. |
+| Files picker does not appear in LiveContainer | Review the guest's Fix File Picker setting in LiveContainer and retry. |
+| A test or launcher stops advancing | After restarting the guest, use the diagnostics sheet's Share Logs or copy the partial JSON and runtime checkpoint logs from Documents/Diagnostics. A watchdog report may identify a blocked phase. |
+| Build 10 stops at `coreclr-initialize` | Use the updated candidate in a fresh LiveContainer process. Select No-JIT, run the system tests, and retain the current `qualification-runtime.log` if it stalls. The return checkpoint distinguishes a managed failure from a cold-start failure. |
+| Build 12 stops at `native-bridge` | The device returned successfully from cold CoreCLR startup. Retest with the candidate that publishes display metrics ahead of the worker probe and records separate display, thermal and memory stages. |
+| Build 14 stops after `native-bridge-complete` | CoreCLR and all three bridge calls completed. The updated qualification records each result in the native log and runs the graphics and audio probes before the hook phase. |
+| Build 16 stops at `prepared-hooks` | CoreCLR, the managed bridge, SDL, Metal, and FAudio initialized on the iPad in interpreter mode. The updated probe scopes its changes to the test slot and checkpoints registration, binder entry, delegate calls, and cleanup. A completed baseline report can be shared if the hook phase stalls. |
+| tModLoader v2026.10.3.1 selected with the 1.4.4.9 resource profile | This release requires Terraria 1.4.5.8. For the first 1.4.4.9 launch qualification, select v2025.12.3.0 in the iOS catalog or import its official ZIP. |

@@ -12,7 +12,7 @@ struct Region {
 };
 
 using Regions = std::unordered_map<uint32_t, std::vector<Region>>;
-Regions readAtlasRegions(const UnityResources &unity);
+Regions readAtlasRegions(const UnityResources &unity, bool lowResolution = false);
 Image loadAtlas(const UnityResources &unity, const std::string &path);
 Image unpackSprite(const Image &atlas, const Region &region);
 Bytes texturePayload(Image image);

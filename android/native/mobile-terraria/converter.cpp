@@ -1,14 +1,19 @@
 #include "control_art.h"
 #include "adpcm.h"
+#include "fsb5.h"
+#ifdef TML_CONVERTER_IOS_IMPORT
+#include "ios_music.h"
+#endif
 
 #include <array>
 #include <charconv>
+#include <cstdio>
+#include <exception>
+#include <limits>
 #include <list>
 #include <set>
 #include <unordered_set>
 #include <zlib.h>
-
-extern "C" int tml_decode_fsb5(const char *input, const char *output, int *channels, int *rate);
 
 namespace terraria {
 namespace {
@@ -24,33 +29,6 @@ constexpr std::array<std::string_view, 8> fontReaders{
     "Microsoft.Xna.Framework.Content.CharReader",
     "Microsoft.Xna.Framework.Content.Vector3Reader",
 };
-std::unordered_set<uint32_t> audioSetupIds;
-
-bool setupId(View fsb, uint32_t &id)
-{
-    require(fsb.size() >= 68 && std::string_view(reinterpret_cast<const char *>(fsb.data()), 4) == "FSB5",
-        "Invalid FSB5 audio header");
-    Reader fileHeader{fsb, 0x18};
-    if (fileHeader.read<uint32_t>() != 0x0f) return false;
-    Reader reader{fsb, 60};
-    (void)reader.read<uint64_t>();
-    require(reader.bytes[60] & 1, "FSB5 Vorbis setup metadata is missing");
-    for (;;) {
-        const uint32_t header = reader.read<uint32_t>();
-        const uint32_t type = header >> 25;
-        const uint32_t size = (header >> 1) & 0xffffff;
-        require(size <= reader.bytes.size() - reader.pos, "Invalid FSB5 audio metadata");
-        if (type == 0x0b) {
-            require(size >= 4, "Empty FSB5 Vorbis setup ID");
-            id = reader.read<uint32_t>();
-            return true;
-        }
-        reader.take(size);
-        if (!(header & 1)) break;
-    }
-    throw std::runtime_error("FSB5 Vorbis setup ID is missing");
-}
-
 uint32_t key(std::string name)
 {
     for (auto &c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
@@ -61,6 +39,13 @@ struct Required {
     std::string path;
     int width, height;
 };
+
+std::string mobileResourcePath(const std::string &name)
+{
+    auto path = "content/" + name.substr(0, name.size() - 4);
+    for (auto &c : path) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return path;
+}
 
 std::vector<Required> inventory(const fs::path &path)
 {
@@ -78,42 +63,51 @@ std::vector<Required> inventory(const fs::path &path)
 }
 
 struct Audio {
-    int channels, rate;
+    tml_fsb5_info info{};
     Bytes samples;
-    uint32_t frames() const { return samples.size() / (channels * 2); }
 };
 
-Audio decode(const fs::path &workspace, View fsb)
+Audio decode(View fsb, size_t limit = std::numeric_limits<size_t>::max(),
+             const std::function<bool()> &cancelled = {})
 {
-    const auto input = workspace / "clip.fsb";
-    const auto output = workspace / "clip.pcm";
-    save(input, fsb);
     Audio result{};
-    require(tml_decode_fsb5(input.c_str(), output.c_str(), &result.channels, &result.rate) == 0,
-        "Could not decode FSB5 audio");
-    MappedFile pcm(output);
-    require(pcm.bytes().size() % (result.channels * 2) == 0, "Truncated PCM frames");
-    result.samples.assign(pcm.bytes().begin(), pcm.bytes().end());
+    struct DecodeState {
+        Bytes &samples;
+        size_t limit;
+        const std::function<bool()> &cancelled;
+    } state{result.samples, limit, cancelled};
+    auto collect = [](const void *pcm, size_t size, void *context) -> int {
+        try {
+            auto &state = *static_cast<DecodeState *>(context);
+            if (size > state.limit - state.samples.size() || (state.cancelled && state.cancelled())) return -1;
+            append(state.samples, View(static_cast<const uint8_t *>(pcm), size));
+            return 0;
+        } catch (...) {
+            return -1;
+        }
+    };
+    require(tml_decode_fsb5_memory(fsb.data(), fsb.size(), &result.info, collect, &state) == 0,
+        "Invalid, unsupported or unreadable FSB5 audio");
     return result;
 }
 
 Bytes soundPayload(const Audio &audio)
 {
     Bytes output;
-    const uint32_t alignment = audio.channels * 2;
+    const uint32_t alignment = audio.info.channels * 2;
     put(output, 18);
     put(output, 1, 2);
-    put(output, audio.channels, 2);
-    put(output, audio.rate);
-    put(output, audio.rate * alignment);
+    put(output, audio.info.channels, 2);
+    put(output, audio.info.rate);
+    put(output, audio.info.rate * alignment);
     put(output, alignment, 2);
     put(output, 16, 2);
     put(output, 0, 2); // PCM WAVEFORMATEX has no extension.
     put(output, audio.samples.size());
     append(output, audio.samples);
-    put(output, 0);
-    put(output, 0);
-    put(output, uint64_t(audio.frames()) * 1000 / audio.rate);
+    put(output, audio.info.loop_start);
+    put(output, audio.info.loop_length);
+    put(output, uint64_t(audio.info.frames) * 1000 / audio.info.rate);
     return output;
 }
 
@@ -167,44 +161,89 @@ std::vector<int> musicOrder(View soundBank)
     return order;
 }
 
-int music(const UnityResources &unity, const fs::path &workspace, const fs::path &content,
-    const Progress &progress)
+struct EncodedMusic {
+    tml_fsb5_info info;
+    size_t bytes;
+    bool pcm;
+};
+
+EncodedMusic encodeMusic(View source, std::ostream &output, bool preserveLoops,
+    size_t limit, const std::function<void()> &checkpoint)
+{
+    struct Conversion {
+        std::ostream &output;
+        AdpcmWriter writer;
+        tml_fsb5_info info{};
+        bool preserveLoops;
+        size_t limit;
+        const std::function<void()> &checkpoint;
+        size_t written = 0;
+        std::exception_ptr error;
+    } state{output, {}, {}, preserveLoops, limit, checkpoint};
+    auto encode = [](const void *bytes, size_t size, void *context) {
+        auto &state = *static_cast<Conversion *>(context);
+        try {
+            if (state.checkpoint) state.checkpoint();
+            const View pcm(static_cast<const uint8_t *>(bytes), size);
+            if (state.preserveLoops && state.info.loop_length) {
+                require(size <= state.limit - state.written, "XACT wave bank size limit exceeded");
+                write(state.output, pcm);
+                state.written += size;
+            } else {
+                state.written += state.writer.push(state.output, pcm, state.info.channels);
+                require(state.written <= state.limit, "XACT wave bank size limit exceeded");
+            }
+            return 0;
+        } catch (...) {
+            state.error = std::current_exception();
+            return -1;
+        }
+    };
+    const int rc = tml_decode_fsb5_memory(source.data(), source.size(), &state.info, encode, &state);
+    if (state.error) std::rethrow_exception(state.error);
+    require(rc == 0, "Unable to decode FSB5 music");
+    const bool pcm = preserveLoops && state.info.loop_length;
+    if (!pcm) state.written += state.writer.finish(output, state.info.channels);
+    require(state.written > 0 && state.written <= limit, "Invalid XACT track size");
+    return {state.info, state.written, pcm};
+}
+
+std::vector<uint8_t> writeMusicWaveBank(const fs::path &content, std::span<const View> sources,
+    const Progress &progress, std::unordered_set<uint32_t> &audioSetupIds, bool mobile)
 {
     constexpr uint32_t alignment = 2048, headerSize = 52, bankInfoSize = 96, entrySize = 24;
     const std::array<uint8_t, alignment> zeros{};
     const auto aligned = [](uint64_t size) { return (size + alignment - 1) / alignment * alignment; };
-    MappedFile settings(workspace / "TerrariaMusic.xgs");
-    Reader settingsReader{settings.bytes()};
-    require(settings.bytes().size() >= 77 && settingsReader.read<uint32_t>() == 0x46534758 &&
-        settingsReader.read<uint16_t>() == 46 && settingsReader.read<uint16_t>() == 42,
-        "Unsupported XACT settings");
-    MappedFile soundBank(workspace / "Sound Bank.xsb");
-    const auto tracks = musicOrder(soundBank.bytes());
-    const uint32_t metadataEnd = headerSize + bankInfoSize + tracks.size() * entrySize;
+    const uint32_t metadataEnd = headerSize + bankInfoSize + sources.size() * entrySize;
     const uint32_t dataStart = aligned(metadataEnd);
+    fs::create_directories(content);
     auto bank = outputFile(content / "Wave Bank.xwb");
     bank.seekp(dataStart);
     Bytes entries;
     uint32_t offset = 0;
-    for (size_t i = 0; i < tracks.size(); ++i) {
-        progress("music", i, tracks.size());
-        const auto source = unity.audio(unity.get("content/music/music_" + std::to_string(tracks[i])));
-        uint32_t id = 0;
-        if (setupId(source, id)) audioSetupIds.insert(id);
-        const auto audio = decode(workspace, source);
-        require(audio.rate > 0 && audio.rate < (1 << 18), "Unsupported XACT sample rate");
-        const auto encoded = encodeMsAdpcm(audio.samples, audio.channels);
-        const uint32_t frames = encoded.size() / (adpcmBytesPerChannel * audio.channels) * adpcmFramesPerBlock;
-        require(frames < (1 << 28), "XACT ADPCM track exceeds the sample limit");
-        const uint64_t length = aligned(encoded.size());
+    std::vector<uint8_t> loops;
+    for (size_t i = 0; i < sources.size(); ++i) {
+        const auto checkpoint = [&] { progress("music", i, sources.size()); };
+        checkpoint();
+        const auto [info, encodedBytes, pcm] = encodeMusic(sources[i], bank, mobile,
+            std::numeric_limits<uint32_t>::max() - dataStart - offset, mobile ? checkpoint : std::function<void()>{});
+        if (info.setup_id) audioSetupIds.insert(info.setup_id);
+        require(info.rate > 0 && info.rate < (1 << 18), "Unsupported XACT sample rate");
+        const uint32_t frames = pcm ? encodedBytes / (2 * info.channels)
+            : encodedBytes / (adpcmBytesPerChannel * info.channels) * adpcmFramesPerBlock;
+        require(frames > 0 && frames < (1 << 28), "XACT track exceeds the sample limit");
+        const uint64_t length = aligned(encodedBytes);
         require(dataStart + offset + length < (1ull << 32), "XACT wave bank size limit exceeded");
         constexpr uint32_t adpcmTag = 2;
-        const uint32_t format = adpcmTag | uint32_t(audio.channels) << 2 | uint32_t(audio.rate) << 5 |
-            uint32_t(adpcmBytesPerChannel - 22) << 23;
-        for (uint32_t field : {frames << 4, format, offset,
-            uint32_t(encoded.size()), 0u, frames}) put(entries, field);
-        write(bank, encoded);
-        write(bank, View(zeros).first(length - encoded.size()));
+        const uint32_t waveFormat = pcm ? (1u << 31) | uint32_t(2 * info.channels) << 23
+            : adpcmTag | uint32_t(adpcmBytesPerChannel - 22) << 23;
+        const uint32_t format = waveFormat | uint32_t(info.channels) << 2 | uint32_t(info.rate) << 5;
+        const uint32_t loopStart = pcm ? info.loop_start : 0;
+        const uint32_t loopLength = mobile ? info.loop_length : frames;
+        require(loopStart <= frames && loopLength <= frames - loopStart, "Invalid XACT loop range");
+        for (uint32_t field : {frames << 4, format, offset, uint32_t(encodedBytes), loopStart, loopLength}) put(entries, field);
+        loops.push_back(loopLength != 0);
+        write(bank, View(zeros).first(length - encodedBytes));
         offset += length;
     }
     Bytes metadata;
@@ -212,7 +251,7 @@ int music(const UnityResources &unity, const fs::path &workspace, const fs::path
     for (uint32_t field : {46u, 44u, headerSize, bankInfoSize, headerSize + bankInfoSize,
         uint32_t(entries.size()), metadataEnd, 0u, 0u, 0u, dataStart, offset}) put(metadata, field);
     put(metadata, 1);
-    put(metadata, tracks.size());
+    put(metadata, sources.size());
     append(metadata, "Wave Bank");
     metadata.resize(headerSize + 8 + 64);
     for (uint32_t field : {entrySize, 64u, alignment, 0u, 0u, 0u}) put(metadata, field);
@@ -220,6 +259,23 @@ int music(const UnityResources &unity, const fs::path &workspace, const fs::path
     bank.seekp(0);
     write(bank, metadata);
     bank.close();
+    if (mobile) progress("music", sources.size(), sources.size());
+    return loops;
+}
+
+int music(const UnityResources &unity, const fs::path &workspace, const fs::path &content,
+    const Progress &progress, std::unordered_set<uint32_t> &audioSetupIds)
+{
+    MappedFile settings(workspace / "TerrariaMusic.xgs");
+    Reader settingsReader{settings.bytes()};
+    require(settings.bytes().size() >= 77 && settingsReader.read<uint32_t>() == 0x46534758 &&
+        settingsReader.read<uint16_t>() == 46 && settingsReader.read<uint16_t>() == 42,
+        "Unsupported XACT settings");
+    MappedFile soundBank(workspace / "Sound Bank.xsb");
+    const auto tracks = musicOrder(soundBank.bytes());
+    std::vector<View> sources;
+    for (int number : tracks) sources.push_back(unity.audio(unity.get("content/music/music_" + std::to_string(number))));
+    writeMusicWaveBank(content, sources, progress, audioSetupIds, false);
     save(content / "TerrariaMusic.xgs", settings.bytes());
     save(content / "Sound Bank.xsb", soundBank.bytes());
     return tracks.size();
@@ -482,6 +538,41 @@ bool isMinimapZoomButton(std::string_view path)
         (path.ends_with("/MinimapButton_ZoomIn.xnb") || path.ends_with("/MinimapButton_ZoomOut.xnb"));
 }
 
+Image adaptMobileUiTexture(const Required &item, Image image)
+{
+    if (item.path == "Images/UI/Sunflower_Loading.xnb" && item.width == 52 &&
+        item.height == 1007 && image.height != item.height)
+        image = repackSunflower(image);
+    if (item.width == 22 && item.height == 22 && image.width == 32 && image.height == 32 &&
+        (item.path == "Images/UI/ButtonCloudActive.xnb" || item.path == "Images/UI/ButtonCloudInactive.xnb" ||
+         item.path == "Images/UI/ButtonFavoriteActive.xnb" || item.path == "Images/UI/ButtonFavoriteInactive.xnb"))
+        image = fitIcon(image, item.width, item.height);
+    if (image.width != item.width || image.height != item.height) {
+        const std::string_view path = item.path;
+        if (isMapModeIcon(path) || isMinimapZoomButton(path) ||
+            std::ranges::find(uiIconAliases, path, &AtlasHashAlias::desktopPath) != std::end(uiIconAliases)) {
+            image = fitIcon(image, item.width, item.height);
+        } else if (isPanel(path) && image.width == 32 && image.height == 32) {
+            image = fitSlices(image, item.width, item.height,
+                {8, 8, 24, 24}, {8, 8, item.width - 8, item.height - 8});
+        } else if (path.starts_with("Images/UI/Bestiary/Stat_") && image.width == 32 && image.height == 32 &&
+            item.height == 31 && (item.width == 47 || item.width == 96)) {
+            image = fitBestiaryStat(image, item.width, item.height);
+        } else if (path == "Images/UI/Bestiary/Portrait_Front.xnb" && image.width == 16 && image.height == 16 &&
+            item.width == 193 && item.height == 112) {
+            image = fitSlices(image, item.width, item.height,
+                {4, 4, 12, 12}, {4, 4, item.width - 4, item.height - 4});
+        } else if (path.starts_with("Images/UI/Minimap/") && path.ends_with("/MinimapFrame.xnb") &&
+            image.width == 272 && image.height == 180) {
+            const auto theme = path.substr(18, path.find('/', 18) - 18);
+            const auto layout = std::ranges::find(minimapLayouts, theme, &MinimapLayout::name);
+            require(layout != std::end(minimapLayouts), "Unknown minimap theme");
+            image = fitSlices(image, item.width, item.height, layout->mobileOpening, layout->targetOpening);
+        }
+    }
+    return image;
+}
+
 // Verified against the decoded 2026.09.3.1 profile textures. The checksums cover
 // the complete premultiplied RGBA canvas, including transparent sprite padding.
 struct CanvasAdjustment {
@@ -519,12 +610,377 @@ Bytes adjustedTexture(const Required &item, const Image &image)
 
 }
 
+#ifdef TML_CONVERTER_HOST_TOOLS
+extern "C" __attribute__((visibility("default")))
+int tml_fsb5_sound_xnb(const void *source, size_t size, const char *destination) noexcept
+{
+    try {
+        require(source && destination, "Missing FSB5 input or output path");
+        auto audio = decode(View(static_cast<const uint8_t *>(source), size));
+        writeXnb(destination, soundReaders, soundPayload(audio), false);
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+#endif
+
+#ifdef TML_CONVERTER_IOS_IMPORT
+void writeIosMusic(const fs::path &output, std::span<const View> sources, const Progress &progress)
+{
+    require(!sources.empty() && sources.size() <= 1024, "Invalid XACT track count");
+    std::unordered_set<uint32_t> audioSetupIds;
+    const auto loops = writeMusicWaveBank(output, sources, progress, audioSetupIds, true);
+    writeIosMusicMetadata(output, loops);
+}
+
+extern "C" __attribute__((visibility("default")))
+int tml_prepare_ios_music(const char *workspace, const char *output,
+    int (*progress)(const char *, int, int, void *), void *context, char *error, size_t errorSize) noexcept
+{
+    const auto notify = [&](const char *phase, int completed, int total) {
+        require(!progress || progress(phase, completed, total, context) == 0, "Conversion cancelled");
+    };
+    try {
+        require(workspace && output, "Missing mobile music workspace");
+        const fs::path destination(output);
+        UnityResources unity(workspace, notify);
+        require(unity.isIos2019(), "Expected iOS Unity 2019.4.15f1 / serialized v21 resources");
+
+        // v2025.12.3.0 MusicID.Count is 92, including the reserved zero slot.
+        constexpr int lastMusicId = 91;
+        std::vector<View> sources;
+        std::string missing;
+        int missingCount = 0;
+        for (int number = 1; number <= lastMusicId; ++number) {
+            const auto found = unity.assets.find("content/music/music_" + std::to_string(number));
+            if (found == unity.assets.end() || found->second.type != UnityAsset::Audio) {
+                if (missingCount++ > 0) missing += ',';
+                missing += std::to_string(number);
+            } else {
+                sources.push_back(unity.audio(found->second));
+            }
+        }
+        if (missingCount == 0) writeIosMusic(destination, sources, notify);
+        notify("music", lastMusicId, lastMusicId);
+        const auto report = "{\"profile\":\"ios-build993\",\"expectedTracks\":" + std::to_string(lastMusicId) +
+            ",\"preparedTracks\":" + std::to_string(missingCount ? 0 : lastMusicId) +
+            ",\"missingTrackCount\":" + std::to_string(missingCount) +
+            ",\"missingTrackIds\":[" + missing + "]}\n";
+        save(destination / "music.json", View(reinterpret_cast<const uint8_t *>(report.data()), report.size()));
+        return 0;
+    } catch (const std::exception &failure) {
+        if (error && errorSize) std::snprintf(error, errorSize, "%s", failure.what());
+        return -1;
+    } catch (...) {
+        if (error && errorSize) std::snprintf(error, errorSize, "%s", "Unexpected native conversion error");
+        return -1;
+    }
+}
+
+namespace {
+// The supplied inventory is reference metadata. A dimension match alone does
+// not certify Terraria version parity or identify otherwise unnamed sprites.
+struct ImageMatch {
+    const Region *region = nullptr;
+    bool sawName = false;
+    bool ambiguous = false;
+    bool alias = false;
+};
+
+ImageMatch atlasMatch(const UnityResources &unity, const Regions &regions,
+    const Required &item, uint32_t id, bool exactDimensions)
+{
+    ImageMatch match;
+    const auto found = regions.find(id);
+    if (found == regions.end()) return match;
+    match.sawName = true;
+    for (const auto &region : found->second) {
+        const auto sheet = unity.assets.find(region.sheet);
+        if (sheet == unity.assets.end() || sheet->second.type != UnityAsset::Texture) continue;
+        if (exactDimensions && (region.width * region.divisor != item.width ||
+                region.height * region.divisor != item.height)) continue;
+        if (match.region) return {nullptr, true, true};
+        match.region = &region;
+    }
+    return match;
+}
+
+ImageMatch findIosAtlasMatch(const UnityResources &unity, const Regions &regions,
+    const Required &item, bool exactDimensions)
+{
+    const auto relative = fs::path(item.path.substr(7)).replace_extension(".png");
+    std::vector<std::pair<uint32_t, bool>> ids{{key(relative.generic_string()), false}};
+    if (relative.has_parent_path()) ids.emplace_back(key(relative.filename().string()), false);
+    if (const auto alias = std::ranges::find(atlasAliases, item.path, &AtlasAlias::desktopPath);
+        alias != std::end(atlasAliases)) {
+        ids.emplace_back(key(std::string(alias->mobilePath)), true);
+        const fs::path name(alias->mobilePath);
+        if (name.has_parent_path()) ids.emplace_back(key(name.filename().string()), true);
+    }
+    for (const auto aliases : {std::span<const AtlasHashAlias>(atlasHashAliases), std::span<const AtlasHashAlias>(uiIconAliases)}) {
+        if (const auto alias = std::ranges::find(aliases, item.path, &AtlasHashAlias::desktopPath);
+            alias != aliases.end()) ids.emplace_back(alias->spriteHash, true);
+    }
+    if (isMapModeIcon(item.path)) {
+        const int state = item.path[11] - '0';
+        if (state % 4 == 0) ids.emplace_back(0x80987346, true);
+        if (state % 4 == 2) ids.emplace_back(state < 4 ? 0xd2a2c6bb : 0xd2d1d2bc, true);
+    }
+
+    ImageMatch result;
+    for (const auto &[id, alias] : ids) {
+        const auto match = atlasMatch(unity, regions, item, id, exactDimensions);
+        if (match.region || match.ambiguous) return {match.region, true, match.ambiguous, alias};
+        result.sawName |= match.sawName;
+    }
+    return result;
+}
+
+int nearestPowerOfTwo(int dimension)
+{
+    const auto lower = static_cast<int>(std::bit_floor(static_cast<unsigned>(dimension)));
+    return dimension - lower < 2 * lower - dimension ? lower : 2 * lower;
+}
+
+Image adaptIosTexture(const Required &item, Image image)
+{
+    const auto name = std::string_view(item.path);
+    constexpr std::string_view gorePrefix = "Images/Gore_", extension = ".xnb";
+    int gore = 0;
+    if (name.starts_with(gorePrefix) && name.ends_with(extension)) {
+        const auto number = name.substr(gorePrefix.size(), name.size() - gorePrefix.size() - extension.size());
+        const auto parsed = std::from_chars(number.data(), number.data() + number.size(), gore);
+        if (parsed.ec != std::errc{} || parsed.ptr != number.data() + number.size()) gore = 0;
+    }
+    // Build 993's affected sprites already have power-of-two dimensions.
+    // Bring them to desktop dimensions using the mobile pixels.
+    if (((gore >= 1288 && gore <= 1382) || name == "Images/Projectile_1012.xnb") &&
+        image.width == nearestPowerOfTwo(item.width) && image.height == nearestPowerOfTwo(item.height)) {
+        Image result(item.width, item.height);
+        for (int y = 0; y < result.height; ++y) {
+            for (int x = 0; x < result.width; ++x) {
+                const int sx = (2 * x + 1) * image.width / (2 * result.width);
+                const int sy = (2 * y + 1) * image.height / (2 * result.height);
+                std::copy_n(image.rgba.data() + image.offset(sx, sy), 4, result.rgba.data() + result.offset(x, y));
+            }
+        }
+        return result;
+    }
+    return adaptMobileUiTexture(item, std::move(image));
+}
+}
+
+extern "C" __attribute__((visibility("default")))
+int tml_prepare_ios_art(const char *workspace, const char *layout, const char *output,
+    int (*progress)(const char *, int, int, void *), void *context, char *error, size_t errorSize) noexcept
+{
+    const auto notify = [&](const char *phase, int completed, int total) {
+        require(!progress || progress(phase, completed, total, context) == 0, "Conversion cancelled");
+    };
+    try {
+        require(workspace && layout && output, "Missing mobile artwork workspace or reference inventory");
+        const auto required = inventory(layout);
+        require(required.size() <= 20000, "Too many artwork inventory rows");
+        std::set<std::string> unique;
+        uint64_t estimatedBytes = 0;
+        for (const auto &item : required) {
+            require(item.path.starts_with("Images/") && item.path.ends_with(".xnb") &&
+                item.width > 0 && item.height > 0 && uint64_t(item.width) * item.height <= 8192ull * 8192 &&
+                item.path.find("//") == std::string::npos && item.path.find("/.") == std::string::npos &&
+                std::ranges::all_of(item.path, [](unsigned char c) {
+                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                        c == '_' || c == '-' || c == '/' || c == ' ' || c == '.';
+                }) && unique.insert(mobileResourcePath(item.path)).second, "Invalid or duplicate artwork inventory row");
+            estimatedBytes += uint64_t(item.width) * item.height * 4 + 256;
+        }
+        require(estimatedBytes <= (3ull << 30), "Artwork reference exceeds the output size limit");
+        fs::create_directories(output);
+        require(fs::space(output).available >= estimatedBytes, "Insufficient storage for converted artwork");
+        const fs::path destination(output);
+        UnityResources unity(workspace, notify, false);
+        require(unity.isIos2019(), "Expected iOS Unity 2019.4.15f1 / serialized v21 resources");
+        require(fs::space(output).available >= estimatedBytes, "Insufficient storage after unpacking Unity resources");
+        const auto regions = readAtlasRegions(unity);
+
+        struct Work { const Required *item; const Region *region; bool alias; bool layout; };
+        std::map<std::string, std::vector<Work>> sheets;
+        auto coverage = outputFile(destination / "image-coverage.tsv");
+        coverage << "Path\tStatus\n";
+        int done = 0, direct = 0, atlas = 0, aliases = 0, layouts = 0, unresolved = 0;
+        const int total = static_cast<int>(required.size());
+        auto mark = [&](const Required &item, const char *status) {
+            coverage << item.path << '\t' << status << '\n';
+            notify("images", ++done, total);
+        };
+        const auto saveImage = [&](const Required &item, Image image) {
+            writeXnb(destination / item.path, textureReaders, texturePayload(std::move(image)), false);
+        };
+        const auto saveAdapted = [&](const Required &item, Image image) {
+            try {
+                image = adaptIosTexture(item, std::move(image));
+            } catch (const std::runtime_error &) {
+                return false;
+            }
+            if (image.width != item.width || image.height != item.height) return false;
+            saveImage(item, std::move(image));
+            ++layouts;
+            mark(item, "mobile-layout");
+            return true;
+        };
+
+        for (const auto &item : required) {
+            notify("images", done, total);
+            bool sawName = false;
+            if (auto directAsset = unity.assets.find(mobileResourcePath(item.path));
+                directAsset != unity.assets.end() && directAsset->second.type == UnityAsset::Texture) {
+                auto image = unity.texture(directAsset->second);
+                if (image.width == item.width && image.height == item.height) {
+                    saveImage(item, std::move(image));
+                    ++direct;
+                    if (direct % 32 == 0) unity.releaseResidentPages();
+                    mark(item, "direct");
+                    continue;
+                }
+                sawName = true;
+            }
+            if (isMapModeIcon(item.path)) {
+                const int state = (item.path[11] - '0') % 4;
+                const auto icon = state == 1 ? "content/images/ui/minimapdefault/hideminimap"
+                    : state == 3 ? "content/images/ui/minimapdefault/showminimap" : "";
+                if (const auto asset = unity.assets.find(icon);
+                    asset != unity.assets.end() && asset->second.type == UnityAsset::Texture) {
+                    if (saveAdapted(item, loadAtlas(unity, icon))) continue;
+                    sawName = true;
+                }
+            }
+            auto match = findIosAtlasMatch(unity, regions, item, true);
+            sawName |= match.sawName;
+            const bool layout = !match.region && !match.ambiguous;
+            if (layout) {
+                match = findIosAtlasMatch(unity, regions, item, false);
+                sawName |= match.sawName;
+            }
+            if (match.region) {
+                sheets[match.region->sheet].push_back(Work{&item, match.region, match.alias, layout});
+            } else {
+                ++unresolved;
+                mark(item, match.ambiguous ? "ambiguous" : sawName ? "dimensions-or-sheet" : "missing");
+            }
+        }
+        for (const auto &[path, jobs] : sheets) {
+            notify("images", done, total);
+            const auto sheet = loadAtlas(unity, path);
+            unity.releaseResidentPages();
+            for (const auto &job : jobs) {
+                auto image = unpackSprite(sheet, *job.region);
+                if (job.layout) {
+                    if (!saveAdapted(*job.item, std::move(image))) {
+                        ++unresolved;
+                        mark(*job.item, "unsupported-layout");
+                    }
+                    continue;
+                }
+                saveImage(*job.item, std::move(image));
+                if (job.alias) ++aliases;
+                else ++atlas;
+                mark(*job.item, job.alias ? "named-atlas-alias" : "atlas");
+            }
+        }
+        coverage.close();
+        constexpr std::array<std::string_view, 5> fonts{
+            "Combat_Crit", "Combat_Text", "Death_Text", "Item_Stack", "Mouse_Text"};
+        for (size_t i = 0; i < fonts.size(); ++i) {
+            notify("fonts", static_cast<int>(i), static_cast<int>(fonts.size()));
+            const auto name = std::string(fonts[i]);
+            const auto target = "Fonts/" + name + ".xnb";
+            writeXnb(destination / target, fontReaders, fontPayload(unity, mobileResourcePath(target)), false);
+        }
+        notify("fonts", static_cast<int>(fonts.size()), static_cast<int>(fonts.size()));
+        const auto report = "{\"profile\":\"ios-build993\",\"artworkRevision\":2,\"status\":\"partial\",\"referenceImages\":" +
+            std::to_string(total) + ",\"directImages\":" + std::to_string(direct) + ",\"atlasImages\":" +
+            std::to_string(atlas) + ",\"namedAtlasAliases\":" + std::to_string(aliases) +
+            ",\"adaptedImages\":" + std::to_string(layouts) + ",\"unresolvedImages\":" + std::to_string(unresolved) + ",\"fonts\":" +
+            std::to_string(fonts.size()) + ",\"desktopContentPublished\":false}\n";
+        save(destination / "artwork.json", View(reinterpret_cast<const uint8_t *>(report.data()), report.size()));
+        return 0;
+    } catch (const std::exception &failure) {
+        if (error && errorSize) std::snprintf(error, errorSize, "%s", failure.what());
+        return -1;
+    } catch (...) {
+        if (error && errorSize) std::snprintf(error, errorSize, "%s", "Unexpected native conversion error");
+        return -1;
+    }
+}
+
+extern "C" __attribute__((visibility("default")))
+int tml_prepare_ios_sounds(const char *workspace, const char *output,
+    int (*progress)(const char *, int, int, void *), void *context, char *error, size_t errorSize) noexcept
+{
+    const auto notify = [&](const char *phase, int completed, int total) {
+        return progress && progress(phase, completed, total, context) != 0;
+    };
+    try {
+        require(workspace && output, "Missing mobile import workspace");
+        constexpr auto maxClipBytes = 16 * 1024 * 1024;
+        constexpr std::string_view prefix = "content/sounds/";
+        const fs::path destination(output);
+        UnityResources unity(workspace, [&](const char *stage, int done, int total) {
+            require(!notify(stage, done, total), "Conversion cancelled");
+        });
+        require(unity.isIos2019(), "Expected iOS Unity 2019.4.15f1 / serialized v21 resources");
+
+        int count = 0;
+        for (const auto &[path, asset] : unity.assets)
+            if (path.starts_with(prefix) && asset.type == UnityAsset::Audio) ++count;
+        require(count > 0, "No mobile sound effects found");
+
+        uint64_t pcmBytes = 0;
+        int complete = 0;
+        for (const auto &[path, asset] : unity.assets) {
+            if (!path.starts_with(prefix) || asset.type != UnityAsset::Audio) continue;
+            require(!notify("sounds", complete, count), "Conversion cancelled");
+            const auto name = std::string_view(path).substr(prefix.size());
+            require(!name.empty() && name.size() <= 128 && name.front() != '/' && name.back() != '/' &&
+                name.find("//") == std::string_view::npos && std::ranges::all_of(name, [](char c) {
+                    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '/';
+                }), "Unsupported mobile sound effect name");
+            try {
+                auto audio = decode(unity.audio(asset), maxClipBytes, [&] {
+                    return notify("sounds", complete, count);
+                });
+                pcmBytes += audio.samples.size();
+                writeXnb(destination / "sound-effects" / (std::string(name) + ".xnb"),
+                    soundReaders, soundPayload(audio), false);
+            } catch (const std::exception &failure) {
+                throw std::runtime_error(std::string(name) + ": " + failure.what());
+            }
+            ++complete;
+        }
+        require(!notify("sounds", complete, count), "Conversion cancelled");
+        const auto report = "{\"profile\":\"ios-build993\",\"status\":\"partial\",\"soundEffects\":" +
+            std::to_string(complete) + ",\"decodedPcmBytes\":" + std::to_string(pcmBytes) +
+            ",\"desktopContentPublished\":false}\n";
+        save(destination / "preparation.json",
+            View(reinterpret_cast<const uint8_t *>(report.data()), report.size()));
+        return 0;
+    } catch (const std::exception &failure) {
+        if (error && errorSize) std::snprintf(error, errorSize, "%s", failure.what());
+        return -1;
+    } catch (...) {
+        if (error && errorSize) std::snprintf(error, errorSize, "%s", "Unexpected native conversion error");
+        return -1;
+    }
+}
+#endif
+
 std::string convert(const fs::path &workspace, const fs::path &output, const Progress &progress)
 {
     const auto required = inventory(workspace / "inventory.tsv");
     const auto content = output / "Content";
     fs::create_directories(content);
     UnityResources unity(workspace, progress);
+    require(!unity.isIos2019(), "iOS desktop mapping has not been qualified");
     auto regions = readAtlasRegions(unity);
     const auto controlRecipes = workspace / "control-recipes";
     int controlSprites = 0;
@@ -590,45 +1046,15 @@ std::string convert(const fs::path &workspace, const fs::path &output, const Pro
     };
     int images = 0, sounds = 0, fonts = 0;
     std::vector<int> silentItemSounds;
+    std::unordered_set<uint32_t> audioSetupIds;
     for (size_t i = 0; i < required.size(); ++i) {
         progress("assets", i, required.size());
         const auto &item = required[i];
-        auto mobile = "content/" + item.path.substr(0, item.path.size() - 4);
-        for (auto &c : mobile) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        const auto mobile = mobileResourcePath(item.path);
         const auto asset = unity.assets.find(mobile);
         try {
             if (item.path.starts_with("Images/")) {
-                auto image = texture(item, asset);
-                if (item.path == "Images/UI/Sunflower_Loading.xnb" && item.width == 52 &&
-                    item.height == 1007 && image.height != item.height)
-                    image = repackSunflower(image);
-                if (item.width == 22 && item.height == 22 && image.width == 32 && image.height == 32 &&
-                    (item.path == "Images/UI/ButtonCloudActive.xnb" || item.path == "Images/UI/ButtonCloudInactive.xnb" ||
-                     item.path == "Images/UI/ButtonFavoriteActive.xnb" || item.path == "Images/UI/ButtonFavoriteInactive.xnb"))
-                    image = fitIcon(image, item.width, item.height);
-                if (image.width != item.width || image.height != item.height) {
-                    const std::string_view path = item.path;
-                    if (isMapModeIcon(path) || isMinimapZoomButton(path) ||
-                        std::ranges::find(uiIconAliases, path, &AtlasHashAlias::desktopPath) != std::end(uiIconAliases)) {
-                        image = fitIcon(image, item.width, item.height);
-                    } else if (isPanel(path) && image.width == 32 && image.height == 32) {
-                        image = fitSlices(image, item.width, item.height,
-                            {8, 8, 24, 24}, {8, 8, item.width - 8, item.height - 8});
-                    } else if (path.starts_with("Images/UI/Bestiary/Stat_") && image.width == 32 && image.height == 32 &&
-                        item.height == 31 && (item.width == 47 || item.width == 96)) {
-                        image = fitBestiaryStat(image, item.width, item.height);
-                    } else if (path == "Images/UI/Bestiary/Portrait_Front.xnb" && image.width == 16 && image.height == 16 &&
-                        item.width == 193 && item.height == 112) {
-                        image = fitSlices(image, item.width, item.height,
-                            {4, 4, 12, 12}, {4, 4, item.width - 4, item.height - 4});
-                    } else if (path.starts_with("Images/UI/Minimap/") && path.ends_with("/MinimapFrame.xnb") &&
-                        image.width == 272 && image.height == 180) {
-                        const auto theme = path.substr(18, path.find('/', 18) - 18);
-                        const auto layout = std::ranges::find(minimapLayouts, theme, &MinimapLayout::name);
-                        require(layout != std::end(minimapLayouts), "Unknown minimap theme");
-                        image = fitSlices(image, item.width, item.height, layout->mobileOpening, layout->targetOpening);
-                    }
-                }
+                auto image = adaptMobileUiTexture(item, texture(item, asset));
                 const auto payload = image.width == item.width && image.height == item.height
                     ? texturePayload(std::move(image))
                     : adjustedTexture(item, image);
@@ -637,7 +1063,8 @@ std::string convert(const fs::path &workspace, const fs::path &output, const Pro
             } else if (item.path.starts_with("Sounds/")) {
                 Audio audio;
                 if (asset != unity.assets.end()) {
-                    audio = decode(workspace, unity.audio(asset->second));
+                    audio = decode(unity.audio(asset->second));
+                    if (audio.info.setup_id) audioSetupIds.insert(audio.info.setup_id);
                 } else {
                     constexpr std::string_view itemPrefix = "content/sounds/item_";
                     if (!mobile.starts_with(itemPrefix)) throw std::runtime_error("Missing Unity asset: " + mobile);
@@ -647,7 +1074,7 @@ std::string convert(const fs::path &workspace, const fs::path &output, const Pro
                     // Older PE builds omit these item sounds. Keep their XNB slots valid.
                     if (parsed.ec != std::errc{} || parsed.ptr != end || number < 199 || number > 210)
                         throw std::runtime_error("Missing Unity asset: " + mobile);
-                    audio = Audio{1, 22050, Bytes(220 * 2, 0)};
+                    audio = Audio{{1, 22050, 220, 0, 0, 0}, Bytes(220 * 2, 0)};
                     silentItemSounds.push_back(number);
                 }
                 writeXnb(content / item.path, soundReaders, soundPayload(audio), false);
@@ -661,7 +1088,7 @@ std::string convert(const fs::path &workspace, const fs::path &output, const Pro
         }
     }
     sheets.clear();
-    const auto tracks = music(unity, workspace, content, progress);
+    const auto tracks = music(unity, workspace, content, progress, audioSetupIds);
     std::string report = "{\"complete\":true,\"missing\":[],\"required_files\":" +
         std::to_string(required.size() + 3) + ",\"converted\":{\"Images\":" + std::to_string(images) +
         ",\"Sounds\":" + std::to_string(sounds) + ",\"Fonts\":" + std::to_string(fonts) +

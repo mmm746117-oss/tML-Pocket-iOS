@@ -104,7 +104,7 @@ public class AndroidPlatformServiceProxy : DispatchProxy, IDisposable
             "HasPermission" => bridge.HasPermission((string)args![0]!),
             "RequestPermission" => RequestPermission(bridge, (string)args![0]!, (int)args[1]!),
             "TryDequeueEvent" => TryDequeuePlatformEvent(args!, targetMethod.GetParameters()[0].ParameterType.GetElementType()!),
-            _ => throw new NotSupportedException($"Unsupported Android platform service: {name}")
+            _ => throw new NotSupportedException("Unsupported Android platform service: " + name)
         };
     }
 

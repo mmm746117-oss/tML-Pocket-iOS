@@ -7,5 +7,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../MobileLauncher.Ios/MobileLauncher.Ios.csproj" />
+    <ProjectReference Include="Fixtures/InstallVerifierFixture/InstallVerifierFixture.csproj" />
+    <Compile Remove="Fixtures/**/*.cs" />
   </ItemGroup>
 </Project>

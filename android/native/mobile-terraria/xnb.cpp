@@ -78,19 +78,24 @@ Bytes texturePayload(Image image)
     return payload;
 }
 
-Regions readAtlasRegions(const UnityResources &unity)
+Regions readAtlasRegions(const UnityResources &unity, bool lowResolution)
 {
     Regions regions;
+    const bool ios = unity.isIos2019();
+    const auto prefix = lowResolution ? "content/packedimageslow/" : "content/packedimages/";
     for (const auto &[path, asset] : unity.assets) {
-        if (!path.starts_with("content/packedimages/") || asset.type != UnityAsset::Text) continue;
+        if (!path.starts_with(prefix) || asset.type != UnityAsset::Text) continue;
         Reader blob{unity.text(asset)};
         const auto version = blob.read<uint16_t>();
         const auto layout = blob.read<uint16_t>();
         const auto sheets = blob.read<uint16_t>();
         if (version != 0 || (layout != 2 && layout != 3)) continue;
+        if (ios) require(sheets > 0 && sheets <= 256, "Invalid iOS atlas sheet count");
         blob.take(sheets * (layout == 2 ? 4 : 6));
         const auto count = blob.read<uint32_t>();
-        for (uint32_t i = 0; i < count; ++i) {
+        if (ios) require(count <= 100000, "Invalid iOS atlas record count");
+        uint32_t i = 0;
+        for (; i < count; ++i) {
             if (blob.bytes.size() - blob.pos < 22) break;
             const auto sprite = blob.read<uint32_t>();
             const auto sheet = blob.read<uint16_t>();
@@ -108,8 +113,11 @@ Regions readAtlasRegions(const UnityResources &unity)
                 if (!frameWidth || !frameHeight || blob.pos == blob.bytes.size()) break;
                 const auto mode = blob.read<uint8_t>();
                 if (mode > 1) break;
-                const size_t frames = size_t(ceilDivide(width * divisor, frameWidth)) *
-                    ceilDivide(height * divisor, frameHeight);
+                // Build 993 stores animation cell dimensions in atlas pixels.
+                // Unity 2021 Android stores them in the expanded sprite coordinates.
+                const int scale = ios ? 1 : divisor;
+                const size_t frames = size_t(ceilDivide(width * scale, frameWidth)) *
+                    ceilDivide(height * scale, frameHeight);
                 if (frames > (blob.bytes.size() - blob.pos) / (mode == 1 ? 12 : 8)) break;
                 region.frames.reserve(frames);
                 for (size_t j = 0; j < frames; ++j) {
@@ -117,13 +125,15 @@ Regions readAtlasRegions(const UnityResources &unity)
                     const auto dy = blob.read<int16_t>();
                     const auto sx = blob.read<uint16_t>();
                     const auto sy = blob.read<uint16_t>();
-                    const int right = mode ? blob.read<uint16_t>() : sx + ceilDivide(frameWidth, divisor);
-                    const int bottom = mode ? blob.read<uint16_t>() : sy + ceilDivide(frameHeight, divisor);
+                    const int right = mode ? blob.read<uint16_t>() : sx + ceilDivide(frameWidth, scale);
+                    const int bottom = mode ? blob.read<uint16_t>() : sy + ceilDivide(frameHeight, scale);
                     region.frames.push_back(Frame{dx, dy, sx, sy, right, bottom});
                 }
             }
             regions[sprite].push_back(std::move(region));
         }
+        if (ios && (i != count || !std::ranges::all_of(blob.bytes.subspan(blob.pos), [](uint8_t b) { return b == 0; })))
+            throw std::runtime_error("Invalid Build 993 atlas table: " + path);
     }
     return regions;
 }

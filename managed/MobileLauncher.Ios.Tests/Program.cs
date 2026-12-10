@@ -11,9 +11,23 @@ Directory.CreateDirectory(tempRoot);
 
 try
 {
+    string? releaseAssembly = null;
+    for (int i = 0; i < args.Length; i += 2)
+    {
+        if (i + 1 == args.Length)
+            throw new ArgumentException("Expected --release-assembly PATH and/or --native-input-shim PATH");
+        if (args[i] == "--release-assembly") releaseAssembly = args[i + 1];
+        else if (args[i] == "--native-input-shim") InputBridgeTests.LoadNativeShim(args[i + 1]);
+        else throw new ArgumentException("Unknown argument: " + args[i]);
+    }
+    TestRuntimeProfileRejection();
+    TestRuntimeCompatibility();
     TestManagedHookSlotBasics();
-    TestMonoModCctorHook();
     TestCecilPatcherEndToEnd(tempRoot);
+    InstallVerifierTests.Run(tempRoot);
+    TestPreparationFailureRecovery(tempRoot);
+    TestPreparationLibrarySnapshot(tempRoot);
+    if (releaseAssembly is not null) TestReleasePreparation(releaseAssembly, tempRoot);
     Console.WriteLine("ALL iOS NO-JIT TESTS PASSED.");
     return 0;
 }
@@ -37,6 +51,102 @@ static void Assert(bool condition, string message)
     {
         throw new InvalidOperationException("ASSERT FAILED: " + message);
     }
+}
+
+static void TestRuntimeProfileRejection()
+{
+    string? previousMode = Environment.GetEnvironmentVariable("DOTNET_InterpMode");
+    string? previousFlavor = Environment.GetEnvironmentVariable("TML_IOS_RUNTIME_FLAVOR");
+    try
+    {
+        Assert(System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled,
+            "This host regression requires the normal JIT-capable test runtime");
+        Environment.SetEnvironmentVariable("DOTNET_InterpMode", "3");
+        Environment.SetEnvironmentVariable("TML_IOS_RUNTIME_FLAVOR", "interpreter");
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            bool rejected = false;
+            try { IosPlatformSetup.Initialize(); }
+            catch (InvalidOperationException error) when (error.Message.Contains("does not match its CoreLib"))
+            {
+                rejected = true;
+            }
+            Assert(rejected, "An invalid interpreter/CoreLib pair must remain rejected on retry");
+        }
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("DOTNET_InterpMode", previousMode);
+        Environment.SetEnvironmentVariable("TML_IOS_RUNTIME_FLAVOR", previousFlavor);
+    }
+    Console.WriteLine("[PASS] TestRuntimeProfileRejection");
+}
+
+static void TestRuntimeCompatibility()
+{
+    var stages = new List<string>();
+    IosRuntimeCompatibility.Verify(stages.Add);
+    Assert(stages[0] == "runtime-compat-begin" && stages[^1] == "runtime-compat-complete",
+        "Runtime compatibility must report successful completion after its probes");
+
+    string[] operations = ["char-format", "reference-count", "reference-allocation", "reference-copy",
+        "value-count", "value-allocation", "value-copy"];
+    int previous = 0;
+    foreach (string pass in new[] { "cold", "repeat" })
+    {
+        foreach (string operation in operations)
+        {
+            string prefix = "runtime-compat-" + pass + "-" + operation;
+            int begin = stages.IndexOf(prefix + "-begin");
+            int end = stages.IndexOf(prefix + "-end");
+            Assert(begin > previous && end > begin,
+                "Each runtime operation must have ordered checkpoints: " + prefix);
+            previous = end;
+        }
+    }
+    foreach (string operation in new[] { "read", "assemblyrefs", "types", "methods" })
+    {
+        string prefix = "runtime-compat-cecil-" + operation;
+        int begin = stages.IndexOf(prefix + "-begin");
+        int end = stages.IndexOf(prefix + "-end");
+        Assert(begin > previous && end > begin,
+            "The shipped Cecil metadata read must report ordered checkpoints: " + prefix);
+        previous = end;
+    }
+
+    var expected = new InvalidOperationException("Stop before the interface count probe");
+    stages.Clear();
+    bool propagated = false;
+    try
+    {
+        IosRuntimeCompatibility.Verify(stage =>
+        {
+            stages.Add(stage);
+            if (stage == "runtime-compat-cold-reference-count-begin") throw expected;
+        });
+    }
+    catch (InvalidOperationException error) when (ReferenceEquals(error, expected))
+    {
+        propagated = true;
+    }
+    Assert(propagated && stages[^1] == "runtime-compat-cold-reference-count-begin" &&
+        !stages.Contains("runtime-compat-complete"),
+        "A checkpoint failure must propagate without reporting operation or overall success");
+    Console.WriteLine("[PASS] TestRuntimeCompatibility (host assertions; device interpreter qualification is separate)");
+}
+
+static void TestReleasePreparation(string source, string tempRoot)
+{
+    var cache = Path.Combine(tempRoot, "release-cache");
+    byte[] original = File.ReadAllBytes(source);
+    var prepared = IosNoJitPatcher.PrepareCachedAssemblies(source, cache, AppContext.BaseDirectory);
+    Assert(prepared.AppliedPatches > 0 && !prepared.CacheHit, "Expected a freshly prepared release");
+    InstallVerifierTests.AssertPreservedVerifier(source, prepared.PatchedTmlPath, officialRelease: true);
+    Assert(original.SequenceEqual(File.ReadAllBytes(source)), "Preparation must preserve the official source assembly");
+    var repeat = IosNoJitPatcher.PrepareCachedAssemblies(source, cache, AppContext.BaseDirectory);
+    Assert(repeat.CacheHit, "Prepared release must be reused on the second launch");
+    InputBridgeTests.AssertReleaseInput(source, prepared.PatchedTmlPath);
+    Console.WriteLine($"[PASS] Official release prepared, Windows profile adapted, upstream hash checks retained, cache reused ({prepared.AppliedPatches} patches)");
 }
 
 static void TestManagedHookSlotBasics()
@@ -81,17 +191,6 @@ static void TestManagedHookSlotBasics()
     Console.WriteLine("[PASS] TestManagedHookSlotBasics");
 }
 
-static void TestMonoModCctorHook()
-{
-    var cctor = typeof(ThrowingInstallVerifierFixture).TypeInitializer!;
-    using (new Hook(cctor, (Action<Action>)(_ => { })))
-    {
-        ThrowingInstallVerifierFixture.DistributionPlatform = 2;
-        Assert(ThrowingInstallVerifierFixture.DistributionPlatform == 2, "Hooked .cctor should not throw on first static access");
-    }
-    Console.WriteLine("[PASS] TestMonoModCctorHook");
-}
-
 static void TestCecilPatcherEndToEnd(string tempRoot)
 {
     string gameDir = Path.Combine(tempRoot, "game");
@@ -111,18 +210,46 @@ static void TestCecilPatcherEndToEnd(string tempRoot)
 
     string[] preparedHooks = new[] { "Terraria.Main::SampleHookable(System.Int32)" };
 
-    // First patch -> cache miss.
-    var first = IosNoJitPatcher.PrepareCachedAssemblies(tmlSource, cacheRoot, gameDir, preparedHooks);
+    // First patch -> cache miss. Progress describes the actual operation about to run.
+    var progress = new List<(string Stage, string Detail, int Percent)>();
+    var first = IosNoJitPatcher.PrepareCachedAssemblies(tmlSource, cacheRoot, gameDir, preparedHooks,
+        (stage, detail, percent) => progress.Add((stage, detail, percent)));
     Assert(!first.CacheHit, "First PrepareCachedAssemblies should be a cache miss");
     Assert(first.AppliedPatches >= 15, $"Expected >=15 applied patches, got {first.AppliedPatches}");
     Assert(File.Exists(first.PatchedTmlPath), "Patched tModLoader.dll must exist");
     Assert(File.Exists(Path.Combine(first.CacheDirectory, "ReLogic.dll")), "Patched ReLogic.dll must exist");
     Assert(File.Exists(Path.Combine(first.CacheDirectory, "MonoMod.RuntimeDetour.dll")), "Patched MonoMod.RuntimeDetour.dll must exist");
+    string[] requiredStages = ["companions-relogic", "companions-detour", "hash-start", "hash-tml", "hash-relogic", "hash-detour",
+        "cache-check", "tml-resolver", "tml-read", "tml-patch", "tml-write", "relogic-resolver", "relogic-read",
+        "relogic-patch", "relogic-write", "detour-resolver", "detour-read", "detour-patch", "detour-write", "cache-publish", "complete"];
+    int lastStage = -1;
+    foreach (string stage in requiredStages)
+    {
+        int current = progress.FindIndex(p => p.Stage == stage);
+        Assert(current > lastStage, $"Missing or out-of-order preparation progress: {stage}");
+        lastStage = current;
+    }
+    Assert(progress.All(p => !string.IsNullOrWhiteSpace(p.Detail) && p.Percent is >= 0 and <= 100),
+        "Preparation progress must have a user message and a bounded percentage");
+    Assert(progress.Zip(progress.Skip(1)).All(pair => pair.First.Percent <= pair.Second.Percent),
+        "Preparation progress must not move backwards");
 
-    // Second patch -> instant cache hit.
-    var second = IosNoJitPatcher.PrepareCachedAssemblies(tmlSource, cacheRoot, gameDir, preparedHooks);
+    // Repeat preparation validates the source hashes, then skips all assembly rewriting.
+    progress.Clear();
+    var second = IosNoJitPatcher.PrepareCachedAssemblies(tmlSource, cacheRoot, gameDir, preparedHooks,
+        (stage, detail, percent) => progress.Add((stage, detail, percent)));
     Assert(second.CacheHit, "Second PrepareCachedAssemblies must be a cache hit");
     Assert(second.PatchedTmlPath == first.PatchedTmlPath, "Cache hit path must match");
+    Assert(progress[^1].Stage == "cache-hit" && progress[^1].Percent == 100,
+        "Cache reuse must report completion");
+    Assert(!progress.Any(p => p.Stage.EndsWith("-patch") || p.Stage.EndsWith("-write")),
+        "A cache hit must skip assembly patching and writing");
+
+    // A ready marker alone cannot make a cache with a missing companion usable.
+    File.Delete(Path.Combine(first.CacheDirectory, "ReLogic.dll"));
+    var repaired = IosNoJitPatcher.PrepareCachedAssemblies(tmlSource, cacheRoot, gameDir, preparedHooks);
+    Assert(!repaired.CacheHit && File.Exists(Path.Combine(repaired.CacheDirectory, "ReLogic.dll")),
+        "A missing required companion must trigger preparation again");
 
     // Configure bridge and execute every rewritten method in a collectible ALC.
     string? openedUrl = null;
@@ -214,11 +341,6 @@ static void TestCecilPatcherEndToEnd(string tempRoot)
         bool forceJitVisited = (bool)tmlAsm.GetType("Terraria.ModLoader.Core.AssemblyManager")!.GetField("Visited")!.GetValue(null)!;
         Assert(forceJitVisited, "ForceJITOnMethod must keep upstream logic while omitting PrepareMethod");
 
-        // 4. Offline InstallVerifier, SocialAPI, SteamedWraps, ModOrganizer.
-        InvokeStatic(tmlAsm, "Terraria.ModLoader.Engine.InstallVerifier", "Startup");
-        var distVal = tmlAsm.GetType("Terraria.ModLoader.Engine.InstallVerifier")!.GetField("DistributionPlatform")!.GetValue(null)!;
-        Assert(distVal.ToString() == "GoG", $"InstallVerifier.DistributionPlatform expected GoG, got {distVal}");
-
         var socialModeEnum = tmlAsm.GetType("Terraria.Social.SocialMode")!;
         InvokeStatic(tmlAsm, "Terraria.Social.SocialAPI", "Initialize", Enum.Parse(socialModeEnum, "Steam"));
         var actualSocialMode = tmlAsm.GetType("Terraria.Social.SocialAPI")!.GetField("Mode")!.GetValue(null)!;
@@ -289,8 +411,12 @@ static void TestCecilPatcherEndToEnd(string tempRoot)
         }
         Assert(rejectedUnprepared, "MonoModHooks.Add must reject unprepared target with PlatformNotSupportedException");
 
-        // MonoModHooks.Modify logs warning and no-ops without throwing.
-        InvokeStatic(tmlAsm, "Terraria.ModLoader.MonoModHooks", "Modify", hookable, (Action)(() => { }));
+        try
+        {
+            InvokeStatic(tmlAsm, "Terraria.ModLoader.MonoModHooks", "Modify", hookable, (Action)(() => { }));
+            throw new Exception("Unsupported IL hook reported success");
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is PlatformNotSupportedException) { }
 
         // ModLoader.Unload clears all ManagedHookSlot chains back to baseline.
         InvokeStatic(tmlAsm, "Terraria.ModLoader.ModLoader", "Unload");
@@ -314,11 +440,171 @@ static void TestCecilPatcherEndToEnd(string tempRoot)
         VerifyDetourCtorSuppressesFinalizer(detourAsm, "MonoMod.RuntimeDetour.ILHook");
         VerifyDetourCtorSuppressesFinalizer(detourAsm, "MonoMod.RuntimeDetour.NativeHook");
 
+        InputBridgeTests.Run(tmlAsm);
         Console.WriteLine("[PASS] TestCecilPatcherEndToEnd");
     }
     finally
     {
         alc.Unload();
+    }
+}
+
+static void TestPreparationFailureRecovery(string tempRoot)
+{
+    string gameDir = Path.Combine(tempRoot, "preparation-recovery-game");
+    Directory.CreateDirectory(gameDir);
+    string source = Path.Combine(gameDir, "tModLoader.dll");
+    CreateFixtureTModLoader(source);
+    CreateFixtureReLogic(Path.Combine(gameDir, "ReLogic.dll"));
+    CreateFixtureRuntimeDetour(Path.Combine(gameDir, "MonoMod.RuntimeDetour.dll"));
+
+    foreach (string cancelStage in new[] { "tml-write", "cache-publish" })
+    {
+        string cacheRoot = Path.Combine(tempRoot, "cancelled-" + cancelStage);
+        var previous = IosNoJitPatcher.PrepareCachedAssemblies(source, cacheRoot, gameDir);
+        string[] newHooks = ["Terraria.Main::SampleHookable(System.Int32)"];
+        var cancellation = new OperationCanceledException("Synthetic preparation cancellation");
+        bool propagated = false;
+        try
+        {
+            IosNoJitPatcher.PrepareCachedAssemblies(source, cacheRoot, gameDir, newHooks, (stage, _, _) =>
+            {
+                if (stage == cancelStage) throw cancellation;
+            });
+        }
+        catch (OperationCanceledException exception) when (ReferenceEquals(exception, cancellation))
+        {
+            propagated = true;
+        }
+        Assert(propagated, $"Preparation must propagate progress callback cancellation at {cancelStage}");
+        string noJitRoot = Path.Combine(cacheRoot, "ios-nojit");
+        Assert(Directory.EnumerateFileSystemEntries(noJitRoot).SequenceEqual(new[] { previous.CacheDirectory }),
+            "Interrupted preparation must preserve the previous cache and remove its own staging directory");
+        Assert(IosNoJitPatcher.PrepareCachedAssemblies(source, cacheRoot, gameDir).CacheHit,
+            "The previous complete cache must remain reusable after cancellation");
+        var retry = IosNoJitPatcher.PrepareCachedAssemblies(source, cacheRoot, gameDir, newHooks);
+        Assert(!retry.CacheHit && File.Exists(Path.Combine(retry.CacheDirectory, ".ready")),
+            "A fresh preparation must succeed after cancellation");
+    }
+
+    string invalidGame = Path.Combine(tempRoot, "invalid-preparation-game");
+    Directory.CreateDirectory(invalidGame);
+    string invalidSource = Path.Combine(invalidGame, "tModLoader.dll");
+    File.WriteAllText(invalidSource, "This is not a managed assembly.");
+    string invalidCache = Path.Combine(tempRoot, "invalid-preparation-cache");
+    bool failed = false;
+    try
+    {
+        IosNoJitPatcher.PrepareCachedAssemblies(invalidSource, invalidCache, gameDir);
+    }
+    catch (BadImageFormatException)
+    {
+        failed = true;
+    }
+    Assert(failed, "An invalid assembly must fail preparation");
+    Assert(!Directory.EnumerateFileSystemEntries(Path.Combine(invalidCache, "ios-nojit")).Any(),
+        "An assembly read failure must not publish a cache or leave staging files");
+    Console.WriteLine("[PASS] TestPreparationFailureRecovery");
+}
+
+static void TestPreparationLibrarySnapshot(string tempRoot)
+{
+    string game = Path.Combine(tempRoot, "snapshot-game");
+    string libraries = Path.Combine(game, "Libraries");
+    string compatibility = Path.Combine(tempRoot, "snapshot-compatibility");
+    string reLogic = Path.Combine(libraries, "ReLogic", "1.0.0", "ReLogic.dll");
+    string referenceReLogic = Path.Combine(libraries, "ReLogic", "ref", "ReLogic.dll");
+    string dependency = Path.Combine(libraries, "Snapshot.Social", "lib", "Snapshot.Social.dll");
+    string referenceDependency = Path.Combine(libraries, "Snapshot.Social", "ref", "Snapshot.Social.dll");
+    foreach (string file in new[] { reLogic, referenceReLogic, dependency, referenceDependency })
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+    Directory.CreateDirectory(compatibility);
+    CreateFixtureReLogic(reLogic);
+    File.WriteAllText(referenceReLogic, "A ref-directory companion must not be selected.");
+    CreateFixtureRuntimeDetour(Path.Combine(compatibility, "MonoMod.RuntimeDetour.dll"));
+    File.WriteAllText(Path.Combine(game, "MonoMod.RuntimeDetour.dll"), "Compatibility must precede the game root.");
+    WriteSocialDependency(dependency, 37);
+    WriteSocialDependency(referenceDependency, 99);
+    string source = Path.Combine(game, "tModLoader.dll");
+    WriteSocialSource(source);
+    string[] snapshot = [referenceReLogic, referenceDependency, reLogic, dependency];
+
+    var prepared = IosNoJitPatcher.PrepareCachedAssemblies(source, Path.Combine(tempRoot, "snapshot-cache"),
+        compatibility, libraryFiles: snapshot);
+    Assert(File.Exists(Path.Combine(prepared.CacheDirectory, "ReLogic.dll")),
+        "The supplied inventory must locate a nested companion while excluding ref directories");
+    using (var module = ModuleDefinition.ReadModule(prepared.PatchedTmlPath))
+    {
+        var initialize = module.GetType("Terraria.Social.SocialAPI").Methods.Single(m => m.Name == "Initialize");
+        Assert(initialize.Body.Instructions[1].Operand is int value && value == 37,
+            "Cecil must resolve the implementation dependency from the snapshot, not its ref-directory sibling");
+    }
+    var fallback = IosNoJitPatcher.PrepareCachedAssemblies(source, Path.Combine(tempRoot, "snapshot-host-cache"), compatibility);
+    Assert(Path.GetFileName(prepared.CacheDirectory) == Path.GetFileName(fallback.CacheDirectory),
+        "Equivalent native and host inventories must retain the existing cache key");
+    Assert(File.ReadAllBytes(prepared.PatchedTmlPath).SequenceEqual(File.ReadAllBytes(fallback.PatchedTmlPath)),
+        "Supplying an inventory must not change the IL transformation");
+
+    foreach (var (label, files) in new[] { ("empty", Array.Empty<string>()), ("ref-only", new[] { referenceDependency }) })
+    {
+        string cache = Path.Combine(tempRoot, "snapshot-" + label + "-cache");
+        bool rejected = false;
+        try
+        {
+            IosNoJitPatcher.PrepareCachedAssemblies(source, cache, compatibility, libraryFiles: files);
+        }
+        catch (AssemblyResolutionException)
+        {
+            rejected = true;
+        }
+        Assert(rejected, "Cecil must not discover dependency directories omitted from the supplied inventory");
+        Assert(!Directory.EnumerateFileSystemEntries(Path.Combine(cache, "ios-nojit")).Any(),
+            "A missing snapshot dependency must not publish or retain partial cache files");
+    }
+
+    string? previousIos = Environment.GetEnvironmentVariable("TML_IOS");
+    bool missingInventoryRejected = false;
+    try
+    {
+        Environment.SetEnvironmentVariable("TML_IOS", "1");
+        IosNoJitPatcher.PrepareCachedAssemblies(source, Path.Combine(tempRoot, "missing-ios-snapshot"), compatibility);
+    }
+    catch (InvalidOperationException exception) when (exception.Message.Contains("native library file inventory"))
+    {
+        missingInventoryRejected = true;
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("TML_IOS", previousIos);
+    }
+    Assert(missingInventoryRejected, "The iOS path must refuse a missing native inventory instead of enumerating directories");
+    Console.WriteLine("[PASS] TestPreparationLibrarySnapshot");
+
+    static void WriteSocialDependency(string path, int noneValue)
+    {
+        using var assembly = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("Snapshot.Social", new Version(1, 0, 0, 0)),
+            "Snapshot.Social.dll", ModuleKind.Dll);
+        AddEnum(assembly.MainModule, "Snapshot.Support", "SocialMode", ("None", noneValue), ("Steam", 1));
+        assembly.Write(path);
+    }
+
+    static void WriteSocialSource(string path)
+    {
+        using var assembly = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("tModLoader", new Version(1, 4, 4, 9)),
+            "tModLoader.dll", ModuleKind.Dll);
+        var module = assembly.MainModule;
+        var dependencyName = new AssemblyNameReference("Snapshot.Social", new Version(1, 0, 0, 0));
+        module.AssemblyReferences.Add(dependencyName);
+        var socialMode = new TypeReference("Snapshot.Support", "SocialMode", module, dependencyName, valueType: true);
+        var nullable = new GenericInstanceType(module.ImportReference(typeof(Nullable<>)));
+        nullable.GenericArguments.Add(socialMode);
+        var socialApi = AddType(module, "Terraria.Social", "SocialAPI");
+        var initialize = new MethodDefinition("Initialize", Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Static,
+            module.TypeSystem.Void);
+        initialize.Parameters.Add(new ParameterDefinition("mode", Mono.Cecil.ParameterAttributes.None, nullable));
+        initialize.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        socialApi.Methods.Add(initialize);
+        assembly.Write(path);
     }
 }
 
@@ -490,20 +776,8 @@ static void CreateFixtureTModLoader(string outputPath)
     recalcMem.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Throw));
     uiMemBar.Methods.Add(recalcMem);
 
-    // InstallVerifier + DistributionPlatform enum (with a throwing .cctor replicating tModLoader.UnknownVerificationOS on iOS)
-    var distEnum = AddEnum(mod, "Terraria.ModLoader.Engine", "DistributionPlatform", ("Unknown", 0), ("Steam", 1), ("GoG", 2));
-    var installVerifier = AddType(mod, "Terraria.ModLoader.Engine", "InstallVerifier");
-    installVerifier.Fields.Add(new FieldDefinition("DistributionPlatform", Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, distEnum));
-    installVerifier.Fields.Add(new FieldDefinition("vanillaExePath", Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, mod.TypeSystem.String));
-    var verifierCctor = new MethodDefinition(
-        ".cctor",
-        Mono.Cecil.MethodAttributes.Private | Mono.Cecil.MethodAttributes.Static | Mono.Cecil.MethodAttributes.SpecialName | Mono.Cecil.MethodAttributes.RTSpecialName,
-        mod.TypeSystem.Void);
-    verifierCctor.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Ldstr, "tModLoader.UnknownVerificationOS"));
-    verifierCctor.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Call, fatal1));
-    verifierCctor.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Ret));
-    installVerifier.Methods.Add(verifierCctor);
-    AddThrowingStatic("Terraria.ModLoader.Engine", "InstallVerifier", "Startup");
+    // Installation verification uses a separately compiled fixture with real
+    // hash checks; a throwing placeholder cannot qualify that startup path.
 
     // SocialMode + SocialAPI.Initialize(SocialMode? mode)
     var socialEnum = AddEnum(mod, "Terraria.Social", "SocialMode", ("None", 0), ("Steam", 1), ("WeGame", 2));
@@ -589,6 +863,8 @@ static void CreateFixtureTModLoader(string outputPath)
 
     // Main: SetDisplayMode, LoadContent, SkipAssemblyLoad, CaptureModeDisabled, WaveQuality, maxScreenW/H, tile, SampleHookable, UnpreparedMethod
     var main = AddType(mod, "Terraria", "Main");
+    foreach (string field in new[] { "gameMenu", "inFancyUI", "playerInventory", "drawingPlayerChat", "editSign", "editChest" })
+        main.Fields.Add(new FieldDefinition(field, Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, mod.TypeSystem.Boolean));
     main.Fields.Add(new FieldDefinition("SkipAssemblyLoad", Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, mod.TypeSystem.Boolean));
     main.Fields.Add(new FieldDefinition("CaptureModeDisabled", Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, mod.TypeSystem.Boolean));
     main.Fields.Add(new FieldDefinition("WaveQuality", Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, mod.TypeSystem.Int32));
@@ -636,6 +912,7 @@ static void CreateFixtureTModLoader(string outputPath)
 
     // PlayerInput.MouseInput
     var playerInput = AddType(mod, "Terraria.GameInput", "PlayerInput");
+    playerInput.Fields.Add(new FieldDefinition("WritingText", Mono.Cecil.FieldAttributes.Public | Mono.Cecil.FieldAttributes.Static, mod.TypeSystem.Boolean));
     var mouseInput = new MethodDefinition("MouseInput", Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Static, mod.TypeSystem.Void);
     mouseInput.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Ret));
     playerInput.Methods.Add(mouseInput);
@@ -762,16 +1039,6 @@ static void AddDefaultCtor(TypeDefinition type, MethodReference objCtor)
 
 delegate int CustomOrig(int x);
 delegate int CustomHook(CustomOrig orig, int x);
-
-static class ThrowingInstallVerifierFixture
-{
-    public static int DistributionPlatform;
-
-    static ThrowingInstallVerifierFixture()
-    {
-        throw new InvalidOperationException("tModLoader.UnknownVerificationOS");
-    }
-}
 
 static class LazyBinder
 {

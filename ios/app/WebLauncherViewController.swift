@@ -141,6 +141,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
     private let toolsPill = UIButton(type: .system)
 
     private var startupOverlay: UIView?
+    private var startupCancelButton: UIButton?
     private var startupTitleLabel: UILabel?
     private var startupDetailLabel: UILabel?
     private var webReady = false
@@ -283,6 +284,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
     }
 
     @objc private func openNativeTools() {
+        guard !launching, !state.busy else { return }
         let vc = LauncherViewController()
         vc.onDismiss = { [weak self] in
             gActiveWebLauncher = self
@@ -297,6 +299,12 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
 
     // MARK: - WKNavigationDelegate
 
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let url = navigationAction.request.url
+        decisionHandler(url?.scheme == Self.scheme && url?.host == "app" ? .allow : .cancel)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webReady = true
         pushSnapshot()
@@ -305,7 +313,9 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
     // MARK: - WKScriptMessageHandler (JS -> Swift)
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "launcherNative",
+        guard message.name == "launcherNative", message.frameInfo.isMainFrame,
+              message.frameInfo.request.url?.scheme == Self.scheme,
+              message.frameInfo.request.url?.host == "app",
               let raw = message.body as? String,
               let data = raw.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -369,6 +379,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             replyOk(id, data: ["dark": dark])
 
         case "settings.save":
+            guard !state.busy else { replyErr(id, message: "Wait for the current operation to finish."); return }
             if let prefs = params["preferences"] as? [String: Any] {
                 state.updatePreferences(prefs)
             }
@@ -379,19 +390,28 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
 
         case "share", "gameDiagnostics.share", "crashReport.share", "crashReport.shareLatest", "crashReport.shareLauncher":
             let text = (params["text"] as? String) ?? state.fullDiagnosticReport()
-            let ac = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+            var items: [Any] = [text]
+            if method != "share", let crashReport = state.latestRuntimeCrashReport() {
+                items.append(crashReport)
+            }
+            let ac = UIActivityViewController(activityItems: items, applicationActivities: nil)
             ac.popoverPresentationController?.sourceView = view
             ac.popoverPresentationController?.sourceRect = toolsPill.frame
             present(ac, animated: true)
             replyOk(id, data: true)
 
         case "openExternal":
-            if let urlStr = params["url"] as? String, let url = URL(string: urlStr) {
-                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            guard let urlStr = params["url"] as? String, let url = URL(string: urlStr),
+                  url.scheme?.lowercased() == "https", url.host != nil else {
+                replyErr(id, message: "Expected an HTTPS link")
+                return
             }
-            replyOk(id, data: true)
+            UIApplication.shared.open(url, options: [:]) { opened in
+                if opened { self.replyOk(id) } else { self.replyErr(id, message: "Could not open link") }
+            }
 
         case "mods.enable":
+            guard !state.busy else { replyErr(id, message: "Wait for the current operation to finish."); return }
             let ids = (params["ids"] as? [String]) ?? []
             let enabled = (params["enabled"] as? Bool) ?? true
             do {
@@ -402,6 +422,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             }
 
         case "mods.delete":
+            guard !state.busy else { replyErr(id, message: "Wait for the current operation to finish."); return }
             let modId = (params["id"] as? String) ?? ""
             do {
                 try state.deleteMod(id: modId)
@@ -516,6 +537,35 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
                 replyErr(id, message: error.localizedDescription)
             }
 
+        case "terraria.mobile.artwork":
+            runImport(kind: "terraria-mobile-resume", urls: [], requestId: id)
+
+        case "terraria.resources.remove":
+            if pendingPickRequestId != nil && presentedViewController == nil {
+                cancelPendingPick()
+            }
+            guard !launching, !state.busy, pendingPickRequestId == nil,
+                  presentedViewController == nil else {
+                replyErr(id, message: "Close the current sheet and wait for the current operation to finish.")
+                return
+            }
+            guard params["confirmed"] as? Bool == true,
+                  let kind = params["kind"] as? String, ["desktop", "mobile"].contains(kind) else {
+                replyErr(id, message: "Choose desktop or mobile IPA resources and confirm removal in Games.")
+                return
+            }
+            let target: TerrariaResourceStore.Target = kind == "desktop" ? .desktop : .mobileIPA
+            state.removeTerrariaResources(target) { [weak self] result in
+                guard let self = self else { return }
+                self.pushSnapshot()
+                switch result {
+                case .success(let removal):
+                    self.replyOk(id, data: ["removed": removal.removed])
+                case .failure(let error):
+                    self.replyErr(id, message: error.localizedDescription)
+                }
+            }
+
         case "import.pick":
             // A picker that has disappeared without a delegate callback must not lock future imports.
             if pendingPickRequestId != nil && presentedViewController == nil {
@@ -532,11 +582,12 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             let kind = (params["kind"] as? String) ?? ""
             pendingPickRequestId = id
             pendingPickKind = kind
-            // Use UTType.data (files only, excluding folders) with asCopy: true so iOS does not enter folder-open mode or fail open-in-place.
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.data], asCopy: true)
+            let content = kind.hasPrefix("terraria")
+            let mobileIpa = kind == "terraria-mobile-ipa"
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: content && !mobileIpa ? [.data, .folder] : [.data], asCopy: !content)
             picker.delegate = self
             picker.presentationController?.delegate = self
-            picker.allowsMultipleSelection = kind == "mod" || kind.hasPrefix("terraria")
+            picker.allowsMultipleSelection = kind == "mod" || (content && !mobileIpa)
             present(picker, animated: true)
 
         case "import":
@@ -556,9 +607,10 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         case "launch":
             handleLaunchRequest(id: id)
 
-        case "files.permission", "storage.openFolder":
-            openNativeTools()
+        case "files.permission":
             replyOk(id, data: true)
+        case "storage.openFolder":
+            replyErr(id, message: "Open Files and select the tML Pocket guest Documents folder.")
 
         case "controls.read":
             replyOk(id, data: state.readMobileControls())
@@ -575,7 +627,7 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             replyOk(id, data: ["packs": [[String: Any]]()])
 
         case "terraria.mobile.inspect":
-            replyOk(id, data: ["status": "unsupported", "packages": [[String: Any]](), "targetTml": NSNull(), "reason": "iOS sandbox prevents inspection of other installed apps. Mobile conversion is not implemented."])
+            replyOk(id, data: ["status": "unsupported", "packages": [[String: Any]](), "targetTml": NSNull(), "reason": "Choose Import IPA to prepare the Terraria mobile resources from Files."])
 
         case "terraria.mobile.convert":
             replyErr(
@@ -589,18 +641,21 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             }
             replyOk(id, data: true)
 
-        case "backups.list", "textures.list":
-            replyOk(id, data: [[String: Any]]())
+        case "backups.list":
+            replyErr(id, message: "Save backup management is unavailable in this build. Copy Players and Worlds in Files.")
+        case "textures.list":
+            replyErr(id, message: "Resource pack listing is unavailable in this build.")
 
         case "system.childProcessLimit":
-            replyOk(id, data: "unrestricted")
+            replyOk(id, data: "unsupported")
 
         case "system.memoryInfo":
             replyOk(id, data: state.systemMemoryInfo())
 
-        case "wallpaper.material", "wallpaper.play", "wallpaper.stop",
-             "controls.editor", "crashReport.ready", "crashReport.dismiss",
-             "crashReport.copy", "finish", "versions.select":
+        case "crashReport.copy":
+            UIPasteboard.general.string = state.fullDiagnosticReport()
+            replyOk(id, data: true)
+        case "crashReport.ready", "crashReport.dismiss":
             replyOk(id, data: true)
 
         default:
@@ -609,17 +664,30 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
     }
 
     private func runImport(kind: String, urls: [URL], requestId: String, cleanupTempCopies: Bool = false) {
+        guard !state.busy && !launching else { replyErr(requestId, message: "An operation is already running"); return }
+        let mobileIpa = IosLauncherState.isMobileTerrariaIpaImport(kind: kind, urls: urls)
+        let resumeMobile = kind == "terraria-mobile-resume"
+        let preparingMobile = mobileIpa || resumeMobile
+        let title = preparingMobile ? "Preparing Terraria IPA" : "Importing"
         state.busy = true
         state.operation = "import"
-        state.statusMessage = "Importing \(kind)..."
+        state.statusMessage = title
         state.progressPercent = 0
         state.lastError = nil
         lastProgressSnapshotTime = 0
         pushSnapshot()
-        updateStartupOverlay(title: "Importing", detail: "Reading \(urls.first?.lastPathComponent ?? kind)...", progress: 0)
+        let detail = resumeMobile ? "Reading stored mobile resources…" : "Reading \(urls.first?.lastPathComponent ?? kind)…"
+        updateStartupOverlay(title: title, detail: detail, progress: 0, allowsCancellation: preparingMobile)
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, state] in
+            guard let self = self else {
+                if cleanupTempCopies { state.cleanupTempFiles(urls) }
+                DispatchQueue.main.async {
+                    state.busy = false
+                    state.notifySnapshotChanged()
+                }
+                return
+            }
             defer {
                 if cleanupTempCopies {
                     self.state.cleanupTempFiles(urls)
@@ -630,7 +698,8 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
                     DispatchQueue.main.async {
                         self.state.statusMessage = msg
                         self.state.progressPercent = pct
-                        self.updateStartupOverlay(title: "Importing", detail: msg, progress: pct)
+                        self.updateStartupOverlay(title: title, detail: msg, progress: pct,
+                                                  allowsCancellation: preparingMobile)
                         self.pushThrottledProgressSnapshot()
                     }
                 }
@@ -641,19 +710,22 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
                     self.state.progressPercent = -1
                     self.state.statusMessage = "Ready"
                     self.pushSnapshot()
-                    let external = IosLauncherState.isExternalTerrariaImport(kind: kind, urls: urls)
-                    if external {
+                    if mobileIpa {
+                        self.replyOk(requestId, data: ["mobilePrepared": true])
+                    } else if IosLauncherState.isExternalTerrariaImport(kind: kind, urls: urls) {
                         self.replyOk(requestId, data: ["external": true])
                     } else {
                         self.replyOk(requestId, data: true)
                     }
                 }
             } catch {
+                self.state.appendLog("[Import] \(error.localizedDescription)")
                 DispatchQueue.main.async {
                     self.hideStartupOverlay()
                     self.state.busy = false
                     self.state.operation = "state"
                     self.state.progressPercent = -1
+                    self.state.statusMessage = "Ready"
                     self.state.lastError = error.localizedDescription
                     self.pushSnapshot()
                     self.replyErr(requestId, message: error.localizedDescription)
@@ -687,11 +759,11 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             replyOk(reqId, data: false)
             return
         }
-        runImport(kind: kind, urls: urls, requestId: reqId, cleanupTempCopies: true)
+        runImport(kind: kind, urls: urls, requestId: reqId, cleanupTempCopies: !kind.hasPrefix("terraria"))
     }
 
     private func handleLaunchRequest(id: String) {
-        guard !launching else {
+        guard !launching, !state.busy else {
             replyErr(id, message: "Launch already in progress")
             return
         }
@@ -699,23 +771,54 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             replyErr(id, message: "tModLoader is not installed. Download a release or import tModLoader.zip first.")
             return
         }
+        if let tag = state.installedTmlVersion(), let issue = TmlReleaseProfile.incompatibility(for: tag) {
+            replyErr(id, message: issue)
+            return
+        }
         guard let contentDir = state.findTerrariaContent() else {
-            replyErr(id, message: "Terraria Content is missing. Import Terraria Content ZIP or place Content/Images in Files -> tML Pocket -> games/terraria/.")
+            replyErr(id, message: "Terraria Content is missing. In Games, choose the complete owned desktop Terraria \(TmlReleaseProfile.baselineTerraria) Content folder or resource ZIP.")
             return
         }
 
         launching = true
+        state.busy = true
+        state.logTerrariaSelection(content: contentDir)
+        updateStartupOverlay(title: "Checking resources", detail: ContentInventory.profile, progress: -1)
+        ContentInventory.beforeLaunch(contentDir, checkMods: state.checkEnabledModDependencies) { [weak self, state] error in
+            guard let self = self else { state.busy = false; return }
+            if let error = error {
+                self.launching = false
+                self.state.busy = false
+                self.state.lastError = error.localizedDescription
+                self.state.appendLog("[Resources] Preflight failed: \(error.localizedDescription)")
+                self.hideStartupOverlay()
+                self.pushSnapshot()
+                self.replyErr(id, message: error.localizedDescription)
+                return
+            }
+            self.launchValidatedGame(id, tmlDll, contentDir)
+        }
+    }
+
+    private func launchValidatedGame(_ id: String, _ tmlDll: URL, _ contentDir: URL) {
         let interpMode = state.applyRuntimeEnvironment()
         let bundlePath = Bundle.main.bundlePath
         let docsPath = state.docsDir.path
         let cachePath = state.cacheDir.path
 
         replyOk(id, data: ["handedOff": true])
-        updateStartupOverlay(title: "Launching tModLoader", detail: "Initializing CoreCLR & Metal...", progress: -1)
+        updateStartupOverlay(title: "Launching tModLoader", detail: "Initializing CoreCLR…", progress: -1)
         state.appendLog("[WebLauncher] Launching \(tmlDll.path) with Content=\(contentDir.path)")
 
-        Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in
-            guard let self = self else { return }
+        state.prepareGame(assembly: tmlDll, content: contentDir, mode: interpMode,
+            progress: { [weak self] title, detail, percent in
+                self?.updateStartupOverlay(title: title, detail: detail, progress: percent)
+            }) { [weak self, state] failure in
+            guard let self = self else { state.busy = false; return }
+            if let failure = failure {
+                self.finishGameLaunch(rc: -1, error: failure)
+                return
+            }
             tml_pocket_bridge_set_orientation(1)
             let rc = tml_ios_launch_game(
                 bundlePath,
@@ -727,34 +830,38 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             )
             tml_pocket_bridge_set_orientation(0)
             self.view.window?.makeKeyAndVisible()
-            self.hideStartupOverlay()
-            let err = String(cString: tml_ios_last_error())
-            self.state.appendLog("[WebLauncher] Game exited with code \(rc). \(err)")
-            self.launching = false
-            self.refreshToolsPill()
-            if rc != 0 {
-                self.state.lastError = err.isEmpty ? "tModLoader exited with code \(rc)" : err
-            }
-            self.pushSnapshot()
-            self.webView?.evaluateJavaScript(
-                "window.dispatchEvent(new Event('launcher:game-returned'));",
-                completionHandler: nil
-            )
-            if rc != 0 {
-                let msg = err.isEmpty ? "tModLoader exited with code \(rc). Check View Logs or iOS JIT -> Share for details." : err
-                let alert = UIAlertController(title: "Launch Failed", message: msg, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: "Open Logs", style: .default) { [weak self] _ in
-                    self?.openNativeTools()
-                })
-                alert.addAction(UIAlertAction(title: "OK", style: .cancel))
-                self.present(alert, animated: true)
-            }
+            self.finishGameLaunch(rc: rc, error: String(cString: tml_ios_last_error()))
+        }
+    }
+
+    private func finishGameLaunch(rc: Int32, error: String) {
+        hideStartupOverlay()
+        state.appendLog("[WebLauncher] Game exited with code \(rc). \(error)")
+        launching = false
+        state.busy = false
+        refreshToolsPill()
+        if rc != 0 {
+            self.state.lastError = error.isEmpty ? "tModLoader exited with code \(rc)" : error
+        }
+        self.pushSnapshot()
+        self.webView?.evaluateJavaScript(
+            "window.dispatchEvent(new Event('launcher:game-returned'));",
+            completionHandler: nil
+        )
+        if rc != 0 {
+            let msg = error.isEmpty ? "tModLoader exited with code \(rc). Check View Logs or iOS JIT -> Share for details." : error
+            let alert = UIAlertController(title: "Launch Failed", message: msg, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Open Logs", style: .default) { [weak self] _ in
+                self?.openNativeTools()
+            })
+            alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+            self.present(alert, animated: true)
         }
     }
 
     // MARK: - Native Startup Overlay
 
-    func updateStartupOverlay(title: String, detail: String, progress: Int) {
+    func updateStartupOverlay(title: String, detail: String, progress: Int, allowsCancellation: Bool = false) {
         if startupOverlay == nil {
             let overlay = UIView(frame: view.bounds)
             overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -775,7 +882,10 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             dLabel.textAlignment = .center
             dLabel.numberOfLines = 0
 
-            let box = UIStackView(arrangedSubviews: [spinner, tLabel, dLabel])
+            let cancel = UIButton(type: .system)
+            cancel.setTitle("Cancel import", for: .normal)
+            cancel.addTarget(self, action: #selector(cancelImportFromOverlay), for: .touchUpInside)
+            let box = UIStackView(arrangedSubviews: [spinner, tLabel, dLabel, cancel])
             box.axis = .vertical
             box.spacing = 12
             box.alignment = .center
@@ -792,8 +902,10 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
             startupOverlay = overlay
             startupTitleLabel = tLabel
             startupDetailLabel = dLabel
+            startupCancelButton = cancel
         }
 
+        startupCancelButton?.isHidden = !allowsCancellation
         startupTitleLabel?.text = title
         startupDetailLabel?.text = progress >= 0 ? "\(detail) (\(progress)%)" : detail
     }
@@ -803,5 +915,12 @@ final class WebLauncherViewController: UIViewController, WKScriptMessageHandler,
         startupOverlay = nil
         startupTitleLabel = nil
         startupDetailLabel = nil
+        startupCancelButton = nil
+    }
+
+    @objc private func cancelImportFromOverlay() {
+        state.cancelActiveOperation()
+        startupCancelButton?.isEnabled = false
+        startupDetailLabel?.text = "Cancelling import…"
     }
 }

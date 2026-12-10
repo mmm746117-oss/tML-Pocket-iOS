@@ -30,6 +30,8 @@ import {
 } from './state/launcher';
 import type { Page } from './domain/types';
 import { NativeHomePage } from './features/native/pages';
+import { IosHomePage } from './features/native/ios-home';
+import { iosMode } from './native/bridge';
 import { NativeGamesPage } from './features/native/games';
 import { ControlPackLibrary } from './features/native/control-pack-library';
 import { NativeModsPage } from './features/native/mods';
@@ -75,7 +77,7 @@ export function App() {
           <Header />
           <PageContent />
         </main>
-        {state.page === 'home' && !nativeWorkspace && <LaunchDock />}
+        {state.page === 'home' && !nativeWorkspace && !iosMode && <LaunchDock />}
       </div>
       <div id="overlay-root">
         <CrashReportHost />
@@ -408,7 +410,7 @@ function PageContent() {
     mounted.current = true;
   }, [key, motionEnabled, state.page, nativeWorkspace]);
   const pages: Record<Page, React.ReactNode> = {
-    home: nativeMode ? <NativeHomePage /> : <HomePage />,
+    home: iosMode ? <IosHomePage /> : nativeMode ? <NativeHomePage /> : <HomePage />,
     games: nativeMode ? <NativeGamesPage /> : <GamesPage />,
     mods: nativeMode ? <NativeModsPage /> : <ModsPage />,
     patches: <PatchesPage />,

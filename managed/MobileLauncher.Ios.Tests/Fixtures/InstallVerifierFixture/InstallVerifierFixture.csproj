@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>MobileLauncher.InstallVerifierFixture</AssemblyName>
+    <RootNamespace>Terraria.ModLoader.Engine</RootNamespace>
+    <NoWarn>$(NoWarn);CS0414</NoWarn>
+  </PropertyGroup>
+</Project>

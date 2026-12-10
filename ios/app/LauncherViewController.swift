@@ -61,7 +61,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
     private let jitBadge = UILabel()
     private let infoLabel = UILabel()
     private let modeControl = UISegmentedControl(items: ["Auto (JIT)", "RyuJIT", "No-JIT"])
-    private let wxControl = UISegmentedControl(items: ["W^X: RWX (0)", "W^X: Dual-Map (1)"])
     private let runtimeLockHint = UILabel()
     private let perfControl = UISegmentedControl(items: ["Perf: Auto", "Perf: Low-RAM", "Perf: Off"])
     private let scaleControl = UISegmentedControl(items: ["Scale: 100%", "Scale: 80%", "Scale: 65%"])
@@ -156,7 +155,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         infoLabel.textColor = .secondaryLabel
 
         modeControl.selectedSegmentIndex = 0
-        wxControl.selectedSegmentIndex = 0
 
         let availBytes = tml_ios_available_memory_bytes()
         let constrainedRam = availBytes > 0 && availBytes < UInt64(2500) * 1024 * 1024
@@ -172,14 +170,13 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
             jitBadge,
             infoLabel,
             modeControl,
-            wxControl,
             runtimeLockHint,
             perfControl,
             scaleControl
         ]))
 
         // 2. Self-Test Card
-        configureButton(selfTestButton, title: "Run Runtime & Metal Self-Test", color: .systemBlue)
+        configureButton(selfTestButton, title: "Run All Tests", color: .systemBlue)
         selfTestButton.addTarget(self, action: #selector(runSelfTest), for: .touchUpInside)
 
         let selfTestHint = UILabel()
@@ -188,7 +185,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         selfTestHint.textColor = .secondaryLabel
         selfTestHint.numberOfLines = 0
 
-        stackView.addArrangedSubview(makeCard(title: "2. Vertical-Slice Verification", views: [
+        stackView.addArrangedSubview(makeCard(title: "Run All Tests", views: [
             selfTestHint,
             selfTestButton
         ]))
@@ -285,19 +282,28 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         let jit = tml_ios_is_jit_enabled() != 0
         let coreClrReady = tml_ios_is_coreclr_initialized() != 0
         if jit {
-            jitBadge.text = "JIT: ACTIVE (CS_DEBUGGED)"
+            jitBadge.text = "Debugger attached (CS_DEBUGGED)"
             jitBadge.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.2)
             jitBadge.textColor = .systemGreen
         } else {
-            jitBadge.text = "JIT: INACTIVE — attach StikDebug / StikJIT"
+            jitBadge.text = "Process debug flag is clear"
             jitBadge.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.2)
             jitBadge.textColor = .systemOrange
         }
 
-        modeControl.isEnabled = !coreClrReady && !busy
-        wxControl.isEnabled = !coreClrReady && !busy
+        let operationBusy = busy || sharedState.busy
+        modeControl.isEnabled = !coreClrReady && !operationBusy
+        perfControl.isEnabled = !operationBusy
+        scaleControl.isEnabled = !operationBusy
+        importTmlButton.isEnabled = !operationBusy
+        importContentButton.isEnabled = !operationBusy
+        importModsButton.isEnabled = !operationBusy
+        selfTestButton.isEnabled = !operationBusy
+        navigationItem.leftBarButtonItem?.isEnabled = !operationBusy
+        isModalInPresentation = operationBusy
+        navigationController?.isModalInPresentation = operationBusy
         runtimeLockHint.isHidden = !coreClrReady
-        runtimeLockHint.text = "CoreCLR is already initialized for this session; restart app to change JIT/W^X mode."
+        runtimeLockHint.text = "CoreCLR is already initialized for this session; restart app to change runtime mode."
 
         let availBytes = tml_ios_available_memory_bytes()
         let physBytes = tml_ios_physical_memory_bytes()
@@ -322,11 +328,14 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         let tmlDll = findTmlAssembly()
         let contentDir = findTerrariaContent()
         let modCount = countInstalledMods()
-        let tmlState = tmlDll.map { "READY (\($0.lastPathComponent))" } ?? "MISSING (games/tmodloader/tModLoader.dll)"
-        let contentState = contentDir != nil ? "READY (Content/Images found)" : "MISSING (games/terraria/Content/Images)"
+        let tag = sharedState.installedTmlVersion()
+        let versionIssue = tag.flatMap(TmlReleaseProfile.incompatibility(for:))
+        let tmlState = tag ?? "Missing. Download \(TmlReleaseProfile.baselineTag) in Games."
+        let contentState = contentDir != nil ? "Baseline resources detected" : "Import the complete desktop Terraria \(TmlReleaseProfile.baselineTerraria) Content folder or ZIP."
         filesStatusLabel.text = "tModLoader: \(tmlState)\nTerraria Content: \(contentState)\nMods: \(modCount) .tmod file(s) in userdata/Mods"
+        if let issue = versionIssue { filesStatusLabel.text?.append("\n\n" + issue) }
 
-        launchButton.isEnabled = !busy && tmlDll != nil && contentDir != nil
+        launchButton.isEnabled = !operationBusy && tmlDll != nil && contentDir != nil && versionIssue == nil
         launchButton.alpha = launchButton.isEnabled ? 1.0 : 0.45
     }
 
@@ -339,6 +348,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     @objc private func dismissSheet() {
+        guard !busy, !sharedState.busy else { return }
         _ = applyRuntimeToggles()
         dismiss(animated: true) { [weak self] in
             self?.onDismiss?()
@@ -348,7 +358,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
     private func syncControlsFromState() {
         let prefs = sharedState.readPreferences()
         let runtimeMode = (prefs["iosRuntimeMode"] as? String) ?? "auto"
-        let wx = (prefs["iosWxMode"] as? Int) ?? 0
         let scale = (prefs["renderResolutionPercent"] as? Int) ?? 100
         let perfPreset = (prefs["iosPerfPreset"] as? String) ?? "recommended"
         let patches = sharedState.enabledPatchIds()
@@ -358,7 +367,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         case "interpreter": modeControl.selectedSegmentIndex = 2
         default: modeControl.selectedSegmentIndex = 0
         }
-        wxControl.selectedSegmentIndex = (wx == 0) ? 0 : 1
         if !patches.contains("mobile-perf") {
             perfControl.selectedSegmentIndex = 2
         } else if perfPreset == "low-end" {
@@ -386,7 +394,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         case 2: runtimeMode = "interpreter"
         default: runtimeMode = "auto"
         }
-        let wxMode = wxControl.selectedSegmentIndex == 0 ? 0 : 1
         let scalePercents = [100, 80, 65]
         let scalePct = scalePercents[min(max(0, scaleControl.selectedSegmentIndex), scalePercents.count - 1)]
 
@@ -410,7 +417,6 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
 
         sharedState.updatePreferences([
             "iosRuntimeMode": runtimeMode,
-            "iosWxMode": wxMode,
             "renderResolutionPercent": scalePct,
             "iosPerfPreset": perfPreset,
             "managedMemoryMode": memMode,
@@ -420,50 +426,88 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     @objc private func runSelfTest() {
-        guard !busy else { return }
+        guard !busy, !sharedState.busy else { return }
         busy = true
         selfTestButton.isEnabled = false
         launchButton.isEnabled = false
 
         let interpMode = applyRuntimeToggles()
-        let bundlePath = Bundle.main.bundlePath
-        let docsPath = docsDir.path
-        let cachePath = cacheDir.path
-
-        appendLog("[Launcher] Starting Runtime & Metal Self-Test on main thread...")
-        // Use a RunLoop timer (not DispatchQueue.main.asyncAfter) so the serial main GCD queue
-        // is never held while CoreCLR / SDL3 runs its blocking main-thread loop.
-        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { [weak self] _ in
+        appendLog("[Launcher] Running complete system test...")
+        sharedState.busy = true
+        isModalInPresentation = true
+        refreshDiagnostics()
+        SystemQualification.run(state: sharedState, mode: interpMode, progress: { [weak self] phase in
+            self?.appendLog("[Test] " + phase)
+        }) { [weak self, state = sharedState] result in
+            state.busy = false
             guard let self = self else { return }
-            let rc = tml_ios_run_selftest(bundlePath, docsPath, cachePath, interpMode)
-            if rc == 0 {
-                self.appendLog("[Launcher] Self-Test exited 0 (SUCCESS).")
-            } else {
-                let err = String(cString: tml_ios_last_error())
-                self.appendLog("[Launcher] Self-Test exited \(rc). \(err)")
-            }
             self.busy = false
+            self.isModalInPresentation = false
             self.selfTestButton.isEnabled = true
             self.refreshDiagnostics()
+            switch result {
+            case .success((let url, let summary)):
+                self.appendLog(summary)
+                let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                share.popoverPresentationController?.sourceView = self.selfTestButton
+                share.popoverPresentationController?.sourceRect = self.selfTestButton.bounds
+                self.present(share, animated: true)
+            case .failure(let error):
+                self.appendLog("System test report failed: " + error.localizedDescription)
+            }
         }
     }
 
     @objc private func launchGameTapped() {
-        guard !busy, let tmlDll = findTmlAssembly(), let contentDir = findTerrariaContent() else { return }
+        guard !busy, !sharedState.busy, let tmlDll = findTmlAssembly(), let contentDir = findTerrariaContent() else { return }
+        if let tag = sharedState.installedTmlVersion(), let issue = TmlReleaseProfile.incompatibility(for: tag) {
+            appendLog(issue)
+            return
+        }
         busy = true
-        selfTestButton.isEnabled = false
-        launchButton.isEnabled = false
+        sharedState.busy = true
+        sharedState.logTerrariaSelection(content: contentDir)
+        refreshDiagnostics()
 
+        updateStartupOverlay(title: "Checking resources", detail: ContentInventory.profile, progress: -1)
+        ContentInventory.beforeLaunch(contentDir, checkMods: sharedState.checkEnabledModDependencies) { [weak self, state = sharedState] error in
+            guard let self = self else { state.busy = false; return }
+            if let error = error {
+                self.hideStartupOverlay()
+                self.appendLog(error.localizedDescription)
+                self.busy = false
+                self.sharedState.busy = false
+                self.selfTestButton.isEnabled = true
+                self.refreshDiagnostics()
+                return
+            }
+            self.launchValidatedGame(tmlDll, contentDir)
+        }
+    }
+
+    private func launchValidatedGame(_ tmlDll: URL, _ contentDir: URL) {
         let interpMode = applyRuntimeToggles()
         let bundlePath = Bundle.main.bundlePath
         let docsPath = docsDir.path
         let cachePath = cacheDir.path
 
-        updateStartupOverlay(title: "Launching tModLoader", detail: "Initializing CoreCLR & Metal...", progress: -1)
+        updateStartupOverlay(title: "Launching tModLoader", detail: "Initializing CoreCLR…", progress: -1)
         appendLog("[Launcher] Launching \(tmlDll.path) with Content=\(contentDir.path)")
 
-        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: false) { [weak self] _ in
-            guard let self = self else { return }
+        sharedState.prepareGame(assembly: tmlDll, content: contentDir, mode: interpMode,
+            progress: { [weak self] title, detail, percent in
+                self?.updateStartupOverlay(title: title, detail: detail, progress: percent)
+            }) { [weak self, state = sharedState] failure in
+            guard let self = self else { state.busy = false; return }
+            if let failure = failure {
+                self.hideStartupOverlay()
+                self.appendLog(failure)
+                self.busy = false
+                state.busy = false
+                self.selfTestButton.isEnabled = true
+                self.refreshDiagnostics()
+                return
+            }
             tml_pocket_bridge_set_orientation(1)
             let rc = tml_ios_launch_game(
                 bundlePath,
@@ -479,6 +523,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
             let err = String(cString: tml_ios_last_error())
             self.appendLog("[Launcher] Game process exited with code \(rc). \(err)")
             self.busy = false
+            state.busy = false
             self.selfTestButton.isEnabled = true
             self.refreshDiagnostics()
         }
@@ -489,7 +534,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     @objc private func importContentTapped() {
-        presentDocumentPicker(for: .terrariaContent, types: [UTType.data], multiSelect: true)
+        presentDocumentPicker(for: .terrariaContent, types: [UTType.data, UTType.folder], multiSelect: true)
     }
 
     @objc private func importModsTapped() {
@@ -498,7 +543,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
 
     private func presentDocumentPicker(for kind: ImportKind, types: [UTType], multiSelect: Bool) {
         activeImport = kind
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: !types.contains(.folder))
         picker.delegate = self
         picker.allowsMultipleSelection = multiSelect
         present(picker, animated: true)
@@ -511,6 +556,7 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard !urls.isEmpty, let kind = activeImport else { return }
         activeImport = nil
+        guard !busy, !sharedState.busy else { return }
         if kind == .mods {
             importModFiles(urls)
             return
@@ -521,14 +567,22 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
         let label = (kind == .tmodloader) ? "tModLoader" : "Terraria Content"
 
         busy = true
+        sharedState.busy = true
         refreshDiagnostics()
         let external = IosLauncherState.isExternalTerrariaImport(kind: importKind, urls: urls)
         appendLog("[Import] \(external ? "Receiving" : "Extracting") \(url.lastPathComponent)...")
         updateStartupOverlay(title: "Importing \(label)", detail: "Reading archive...", progress: 0)
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
-            defer { self.sharedState.cleanupTempFiles(urls) }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, state = sharedState] in
+            guard let self = self else {
+                if kind != .terrariaContent { state.cleanupTempFiles(urls) }
+                DispatchQueue.main.async {
+                    state.busy = false
+                    state.notifySnapshotChanged()
+                }
+                return
+            }
+            defer { if kind != .terrariaContent { self.sharedState.cleanupTempFiles(urls) } }
             do {
                 try self.sharedState.importLocalFiles(kind: importKind, urls: urls) { msg, pct in
                     DispatchQueue.main.async {
@@ -541,6 +595,8 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
                         ? "[Import] External source saved; game resources not installed."
                         : "[Import] \(label) extraction complete.")
                     self.busy = false
+                    self.sharedState.busy = false
+                    self.sharedState.notifySnapshotChanged()
                     self.refreshDiagnostics()
                 }
             } catch {
@@ -548,6 +604,8 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
                     self.hideStartupOverlay()
                     self.appendLog("[ERR] Import failed: \(error.localizedDescription)")
                     self.busy = false
+                    self.sharedState.busy = false
+                    self.sharedState.notifySnapshotChanged()
                     self.refreshDiagnostics()
                 }
             }
@@ -636,7 +694,25 @@ final class LauncherViewController: UIViewController, UIDocumentPickerDelegate {
 
     @objc private func shareLogs() {
         let report = fullLogReport()
-        let ac = UIActivityViewController(activityItems: [report], applicationActivities: nil)
+        let diagnostics = docsDir.appendingPathComponent("Diagnostics", isDirectory: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: diagnostics,
+            includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+        let latestReport = files.filter {
+            $0.pathExtension == "json" &&
+                ($0.lastPathComponent.hasPrefix("system-") || $0.lastPathComponent.hasPrefix("watchdog-"))
+        }.compactMap { url -> (URL, Date)? in
+            guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                else { return nil }
+            return (url, date)
+        }.max { $0.1 < $1.1 }?.0
+        var items: [Any] = [report]
+        if let latestReport = latestReport {
+            items.append(latestReport)
+        }
+        if let crashReport = sharedState.latestRuntimeCrashReport() {
+            items.append(crashReport)
+        }
+        let ac = UIActivityViewController(activityItems: items, applicationActivities: nil)
         ac.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItems?.first
         present(ac, animated: true)
     }

@@ -46,18 +46,19 @@ internal static class RuntimeLogging
                 Console.SetError(new TeeTextWriter(error, fileWriter));
                 AppDomain.CurrentDomain.UnhandledException += (_, eventArgs) =>
                     Console.Error.WriteLine(
-                        $"[dotnet] UnhandledException terminating={eventArgs.IsTerminating}:\n{eventArgs.ExceptionObject}");
+                        "[dotnet] UnhandledException terminating=" + eventArgs.IsTerminating.ToString() + ":\n" +
+                        eventArgs.ExceptionObject?.ToString());
                 TaskScheduler.UnobservedTaskException += (_, eventArgs) =>
                 {
-                    Console.Error.WriteLine($"[dotnet] UnobservedTaskException:\n{eventArgs.Exception}");
+                    Console.Error.WriteLine("[dotnet] UnobservedTaskException:\n" + eventArgs.Exception.ToString());
                     eventArgs.SetObserved();
                 };
                 _initialized = true;
-                Console.WriteLine($"[dotnet] Runtime log started: {path}");
+                Console.WriteLine("[dotnet] Runtime log started: " + path);
             }
             catch (Exception exception)
             {
-                Console.Error.WriteLine($"[dotnet] Could not initialize runtime log at {path}: {exception}");
+                Console.Error.WriteLine("[dotnet] Could not initialize runtime log at " + path + ": " + exception.ToString());
             }
         }
     }

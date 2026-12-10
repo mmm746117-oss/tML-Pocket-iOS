@@ -55,6 +55,7 @@ public static class IosNoJitBridge
     private static int _lastTouchScene = -2;
     private static bool _lastWritingText;
     private static bool _nativeOverlayUnavailable;
+    private static bool _nativeTouchFrameUnavailable;
 
     public static void Configure(
         string contentRoot,
@@ -85,6 +86,8 @@ public static class IosNoJitBridge
         _pumpFrameCounter = 0;
         _lastTouchScene = -2;
         _lastWritingText = false;
+        _nativeOverlayUnavailable = false;
+        _nativeTouchFrameUnavailable = false;
     }
 
     public static void SetHideStartupStatus(Action? hideStartupStatus)
@@ -137,33 +140,6 @@ public static class IosNoJitBridge
         _writingTextProp = null;
     }
 
-    public static void InstallVerifierStartup()
-    {
-        var game = _gameAssembly;
-        var content = _contentRoot ?? Environment.GetEnvironmentVariable("TML_ANDROID_CONTENT");
-        if (game is null || string.IsNullOrWhiteSpace(content))
-        {
-            return;
-        }
-
-        var verifier = game.GetType("Terraria.ModLoader.Engine.InstallVerifier", throwOnError: false);
-        if (verifier is null)
-        {
-            return;
-        }
-
-        var distribution = verifier.GetField("DistributionPlatform", Flags);
-        if (distribution is not null && distribution.FieldType.IsEnum)
-        {
-            distribution.SetValue(null, Enum.Parse(distribution.FieldType, "GoG"));
-        }
-
-        var vanillaExePath = verifier.GetField("vanillaExePath", Flags);
-        var parent = Directory.GetParent(content)?.FullName ?? content;
-        vanillaExePath?.SetValue(null, Path.Combine(parent, "Terraria.exe"));
-        Console.WriteLine($"[iOS No-JIT] Using validated Terraria resources: {content}");
-    }
-
     public static void SteamedWrapsInitialize()
     {
         var workshop = _gameAssembly?.GetType("Terraria.Social.Steam.SteamedWraps", throwOnError: false);
@@ -179,6 +155,42 @@ public static class IosNoJitBridge
 
         workshop.GetMethod("InitializeModTags", Flags, null, Type.EmptyTypes, null)?.Invoke(null, null);
         Console.WriteLine("[iOS No-JIT] Offline workshop metadata initialized; desktop Steam API disabled.");
+    }
+
+    public static string ResolveImportedTerrariaExecutable(
+        string versionedExeName, string vanillaExeName, out string detectionDetails)
+    {
+        detectionDetails = "Imported Windows installation; upstream offline executable hash verification";
+        if (string.IsNullOrWhiteSpace(_contentRoot))
+            throw new InvalidOperationException("No Terraria Content directory configured for installation verification.");
+
+        string content = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_contentRoot));
+        if (!Directory.Exists(content) || !Directory.Exists(Path.Combine(content, "Images")))
+            throw new DirectoryNotFoundException("The imported Terraria Content/Images directory is missing: " + content);
+
+        string installation = Path.GetDirectoryName(content)
+            ?? throw new InvalidOperationException("The imported Terraria Content directory has no installation parent.");
+        foreach (string name in new[] { versionedExeName, vanillaExeName })
+        {
+            if (string.IsNullOrWhiteSpace(name) || name != Path.GetFileName(name) ||
+                name.Contains('/') || name.Contains('\\') || !name.EndsWith(".exe", StringComparison.Ordinal))
+                throw new InvalidOperationException("The imported tModLoader executable verification filename is invalid.");
+        }
+
+        // Preserve upstream's versioned-backup precedence. CheckGoG creates that
+        // backup after the first successful check, and verifies its bytes again
+        // on every later launch. Never probe the working directory or Steam.
+        foreach (string name in new[] { versionedExeName, vanillaExeName })
+        {
+            string candidate = Path.Combine(installation, name);
+            if (!File.Exists(candidate)) continue;
+            Console.WriteLine("[iOS No-JIT] Verifying imported Windows Terraria executable without execution: " + candidate);
+            return candidate;
+        }
+
+        throw new FileNotFoundException(
+            "Terraria.exe is missing beside the imported Content directory. Import your existing complete Windows Terraria ZIP, including Terraria.exe and Content.",
+            Path.Combine(installation, vanillaExeName));
     }
 
     public static void InitTMLContentManager(object? mainInstance)
@@ -299,6 +311,11 @@ public static class IosNoJitBridge
     {
         _pumpEvents?.Invoke();
 
+        // UIKit may deliver both ends of a quick tap while pumping its run loop.
+        // Publish one native touch transition per game update before MouseInput
+        // reads SDL state, so a press survives at least one input snapshot.
+        BeginNativeTouchFrame();
+
         // Sync native UIKit No-JIT touch overlay scene & software keyboard every ~6 frames.
         if ((_pumpFrameCounter++ % 6) != 0)
         {
@@ -337,10 +354,7 @@ public static class IosNoJitBridge
         EnsureRetinaMaxScreenBounds();
         HideStartupStatusOnce();
 
-        var gcInfo = GC.GetGCMemoryInfo();
-        Console.WriteLine(
-            $"[iOS No-JIT] Applied Main.LoadContent defaults " +
-            $"(heapMiB={gcInfo.HeapSizeBytes / (1024 * 1024)}, gcAvailMiB={gcInfo.TotalAvailableMemoryBytes / (1024 * 1024)}).");
+        Console.WriteLine("[iOS No-JIT] Applied Main.LoadContent defaults.");
     }
 
     /// <summary>
@@ -383,10 +397,10 @@ public static class IosNoJitBridge
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 
-            var gcInfo = GC.GetGCMemoryInfo();
             Console.WriteLine(
-                $"[iOS WorldMem] clearWorld: tile={curW}x{curH} -> target={targetW}x{targetH} ({(long)targetW * targetH} tiles), " +
-                $"heapMiB={gcInfo.HeapSizeBytes / (1024 * 1024)}, gcAvailMiB={gcInfo.TotalAvailableMemoryBytes / (1024 * 1024)}");
+                "[iOS WorldMem] clearWorld: tile=" + curW.ToString() + "x" + curH.ToString() +
+                " -> target=" + targetW.ToString() + "x" + targetH.ToString() +
+                " (" + ((long)targetW * targetH).ToString() + " tiles)");
 
             if (curW != targetW || curH != targetH)
             {
@@ -404,7 +418,7 @@ public static class IosNoJitBridge
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[iOS WorldMem] OnBeforeClearWorld skipped: {ex.Message}");
+            Console.WriteLine("[iOS WorldMem] OnBeforeClearWorld skipped: " + ex.Message);
         }
     }
 
@@ -418,7 +432,7 @@ public static class IosNoJitBridge
 
     public static void LogIgnoredError(string site, Exception? exception)
     {
-        Console.WriteLine($"[iOS No-JIT] Ignoring desktop-only {site} failure: {exception?.Message}");
+        Console.WriteLine("[iOS No-JIT] Ignoring desktop-only " + site + " failure: " + exception?.Message);
     }
 
     public static void OnBeforeDrawToMap(object? mainInstance)
@@ -522,7 +536,7 @@ public static class IosNoJitBridge
             if (!_warnedMapShrink)
             {
                 _warnedMapShrink = true;
-                Console.WriteLine($"[iOS No-JIT] Skipped mapTarget edge shrink: {ex.Message}");
+                Console.WriteLine("[iOS No-JIT] Skipped mapTarget edge shrink: " + ex.Message);
             }
         }
     }
@@ -596,6 +610,29 @@ public static class IosNoJitBridge
             return false;
         }
     }
+
+    private static void BeginNativeTouchFrame()
+    {
+        if (_nativeTouchFrameUnavailable)
+        {
+            return;
+        }
+        try
+        {
+            NativeBeginTouchFrame();
+        }
+        catch (DllNotFoundException)
+        {
+            _nativeTouchFrameUnavailable = true;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _nativeTouchFrameUnavailable = true;
+        }
+    }
+
+    [DllImport("main", EntryPoint = "tml_ios_begin_touch_frame", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void NativeBeginTouchFrame();
 
     [DllImport("main", EntryPoint = "tml_ios_set_nojit_touch_scene")]
     private static extern int NativeSetNoJitTouchScene(int scene);

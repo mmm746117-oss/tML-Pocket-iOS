@@ -1,0 +1,24 @@
+.ios-home {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  width: min(100%, 36rem);
+  margin: clamp(16px, 6vh, 64px) auto;
+  padding: clamp(20px, 5vw, 44px);
+}
+
+.ios-home h2,
+.ios-home p {
+  margin: 0;
+}
+
+.ios-home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ios-home-actions .button {
+  min-height: 44px;
+  min-width: 106px;
+}

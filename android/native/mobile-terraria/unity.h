@@ -13,6 +13,7 @@ public:
     MappedFile(const MappedFile &) = delete;
     MappedFile &operator=(const MappedFile &) = delete;
     View bytes() const { return data; }
+    void releaseResidentPages() const noexcept;
 
 private:
     View data;
@@ -34,9 +35,11 @@ struct UnityAsset {
 class UnityResources {
 public:
     UnityResources(const fs::path &workspace, const Progress &progress, bool includeAudio = true);
+    bool isIos2019() const { return ios2019; }
     Image texture(const UnityAsset &asset) const;
     View text(const UnityAsset &asset) const;
     View audio(const UnityAsset &asset) const;
+    void releaseResidentPages() const noexcept { unpacked.releaseResidentPages(); }
     const UnityAsset &get(const std::string &name) const {
         auto asset = assets.find(name);
         if (asset == assets.end()) throw std::runtime_error("Missing Unity asset: " + name);
@@ -45,6 +48,7 @@ public:
     std::map<std::string, UnityAsset> assets;
 
 private:
+    bool ios2019 = false;
     MappedFile unpacked;
     std::unique_ptr<MappedFile> streamedAudio;
     std::map<std::string, View> files;

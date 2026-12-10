@@ -37,38 +37,12 @@ This is the iOS (`arm64`, iOS 15+) port of **tML Pocket Launcher** for running *
 ### Stage 1: Runtime & Metal Self-Test (No Game Files Needed)
 1. Launch **tML Pocket** with JIT enabled.
 2. Note the **RAM Budget** line (e.g. `Available / Physical GB`) and confirm `JIT: ACTIVE`.
-3. Tap **Run Runtime & Metal Self-Test**.
-4. Verify every stage prints `[PASS]`:
-   - `Native bridge` (display pixels + thermal state)
-   - `MonoMod IosSystem hook` (`baseline=21 -> hooked=121 -> restored=21`)
-   - `SDL2-compat/SDL3 init` (`video=uikit, audio=coreaudio`)
-   - `FNA3D loaded` + `FNA3D Metal device created`
-   - `FAudio loaded`
-5. If **MonoMod** or **CoreCLR** crashes or fails on your iOS version/chip:
-   - Re-open the app, switch **`W^X: RWX (0)`** <-> **`W^X: Dual-Map (1)`**, and re-run Self-Test.
-   - You can also test **`Interpreter (No JIT)`** to isolate JIT vs. runtime issues.
-6. Tap the **Share** icon (top right) or **Copy Logs to Clipboard** and send the full report back!
+3. Tap **Run All Tests**, then save the JSON report. A skipped native hook in the default Cecil mode is recorded separately. Metal device creation and FAudio engine creation each have their own result.
+4. Follow the [qualification build guide](../BUILD_GUIDE.md) for the selected tML release, resource import and LiveContainer settings. Use the [device test matrix](../TEST_MATRIX.md) to record world interaction and save persistence.
 
-### Stage 2: Booting tModLoader
-1. Supply your legally owned **tModLoader** release and **Terraria `Content`** folder in either of two ways:
-   - **In-app:** Tap **Import tModLoader .zip** and **Import Terraria Content .zip**.
-   - **Apple Files app:** Open **Files -> On My iPhone -> tML Pocket -> games/** and place:
-     - `games/tmodloader/tModLoader.dll` (and its `Libraries/` folder)
-     - `games/terraria/Content/Images/` (and the rest of `Content/`)
-2. Tap the **Refresh** button (top right) until both show `READY`.
-3. Tap **Launch tModLoader**.
-4. If it crashes or stalls during load, re-open the app and tap **Share** — the exported report automatically appends the tail of `userdata/dotnet-runtime.log`.
+## Known limits
 
----
-
-## Known Limits
-- **A15+ Lossy Metal Texture Compression & Jetsam Fixes:** On Apple A15+ GPUs (`MTLGPUFamilyApple8`), `TML_IOS_COMPRESS_TEXTURES=1` enables lossy Metal compression for sampled 2D RGBA8 textures (`>= 16384` px) with automatic lossless fallback; `ios_coreclr.cpp` auto-enables it when available RAM is `< 2500 MiB` or `TML_IOS_PERF_PRESET`/`TML_PERF_PRESET` is `low-end` / `Low-RAM`. UIKit's `SynchronizationContext` is cleared around tML entry to prevent `Task.Yield()` stalls, `MemoryTracking` desktop `Process` probes are guarded/no-oped, and `Main.mapTarget` chunks are disposed on `clearMap` and shrunk at world edges.
-- **Standalone No-JIT Mode (`DOTNET_InterpMode != 0`):** On first launch in interpreter mode, `IosNoJitPatcher` rewrites and caches `tModLoader.dll` (plus `ReLogic.dll` and `MonoMod.RuntimeDetour.dll` if present) under `<cacheRoot>/ios-nojit/<sha256>/` so repeat launches are instant without JIT or MonoMod bootstrap detours. No-JIT mode skips eager `StartForceLoad` reflection scans, converts `ErrorReporting.FatalExit` into recoverable exceptions instead of killing the app, no-ops `FirstChanceExceptionHandler` and unsupported screenshot capture, enables `SDL_TOUCH_MOUSE_EVENTS=1` for direct menu/inventory taps, and attaches a lightweight native UIKit touch controls overlay (left movement stick, right Jump + twin-stick Aim/Use, Hook, Heal, Smart Cursor, hotbar `<`/`>`, `Inv`, `KB`, and a 1-tap `Pad` toggle for controller/KBM users). `MonoModHooks.Add` dispatches to `ManagedHookSlot` for prepared targets and rejects unprepared targets cleanly (allowing tML to disable only that mod), `MonoModHooks.Modify` logs a warning and no-ops, `MonoMod.RuntimeDetour` constructors call `GC.SuppressFinalize` before throwing `PlatformNotSupportedException`, and `ModLoader.Unload` clears active slots. Bundled JIT patches (`MobileLauncher.Patches.dll` / `MobileLauncher.Gameplay.dll`) and mods requiring arbitrary runtime detours or IL edits still require JIT mode.
-- Steam/GOG store downloaders and Steam Workshop integration are not yet wired on iOS (supply official tModLoader via the built-in GitHub release downloader or ZIP import, Terraria `Content` via ZIP import / Apple Files, and mods via `.tmod` import / Apple Files).
-- Touch controls & performance/fullscreen patches (`MobileLauncher.Patches.dll` / `MobileLauncher.Gameplay.dll`) are bundled automatically when CI fetches official tML compile-only references (JIT mode); UIKit touch controls render procedurally without requiring Android Terraria APK sprite extraction.
-- On devices without `com.apple.developer.kernel.increased-memory-limit` (e.g. free Apple ID sideloading), iOS Jetsam may cap RAM around ~1.4–2.5 GB; use **`Perf: Low-RAM`** and **`Scale: 80%` / `65%`** in the **`iOS JIT`** sheet (or Settings -> Managed Memory / Render Resolution) when testing modded setups.
-
-
+The ownership and raw iOS conversion gates are open. The [version matrix](../COMPATIBILITY.md) identifies the candidate configuration. See [platform limitations](../PLATFORM_LIMITATIONS.md) for runtime hooks and [known issues](../KNOWN_ISSUES.md) for troubleshooting.
 ## GOG Windows offline installer preparation (local computer)
 
 This is a host-side extraction utility, not an on-device Windows installer runtime. On a trusted Windows, Linux or macOS computer, install Python 3 and a compatible version of [innoextract](https://constexpr.org/innoextract/), then run from the repository root:

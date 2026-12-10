@@ -21,6 +21,10 @@
 
 </div>
 
+## iOS and iPadOS qualification
+
+See the [candidate build and installation guide](BUILD_GUIDE.md), [version matrix](COMPATIBILITY.md) and [physical iPad checklist](TEST_MATRIX.md). Calamity gameplay on iPad remains unverified.
+
 ## Status
 
 This experimental community project targets **Android 9 / API 28+ on arm64-v8a**. A physical Android device reached the main menu with Terraria `1.4.4.9` assets and tModLoader `2026.09.3.1`, with the embedded touch patch loaded. Other devices, releases, world play and multiplayer still need separate testing.

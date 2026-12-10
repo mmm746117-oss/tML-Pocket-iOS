@@ -15,7 +15,7 @@ public sealed class FirstFrameSignal(Action notify)
             catch (Exception error)
             {
                 Volatile.Write(ref signaled, 0);
-                Console.Error.WriteLine($"[Startup] First frame notification failed: {error.Message}");
+                Console.Error.WriteLine("[Startup] First frame notification failed: " + error.Message);
             }
         }
         return result;

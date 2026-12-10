@@ -1,26 +1,114 @@
-name: Build iOS PoC IPA
+name: Build iOS qualification IPA
 
 on:
+  pull_request:
+    paths:
+      - 'ios/app/**'
+      - 'ios/native/**'
+      - 'ios/scripts/**'
+      - 'ios/tests/**'
+      - 'managed/**'
+      - '.github/workflows/ios-portable.yml'
+      - '.github/workflows/ios-build.yml'
   workflow_dispatch:
     inputs:
+      runner:
+        description: Apple build host
+        type: choice
+        default: macos-15-intel
+        options: [macos-15-intel, macos-15, macos-26-intel, macos-26]
+      publish:
+        description: Update the shared ios-latest prerelease after qualification
+        type: boolean
+        default: false
+      jit_only:
+        description: "Build experimental clean RyuJIT-only overlay from pinned .NET source"
+        type: boolean
+        default: false
       fetch_tml_references:
         description: "Download official tModLoader release for compile-only Patches/Gameplay references"
         required: false
         default: true
         type: boolean
-  push:
-    paths:
-      - "ios/**"
-      - "managed/MobileLauncher.Ios/**"
-      - "managed/MobileLauncher.Host/**"
-      - "managed/MobileLauncher.Bootstrap/**"
-      - "managed/MobileLauncher.Gameplay/**"
-      - "ui/launcher/**"
-      - ".github/workflows/ios-build.yml"
 
+concurrency:
+  group: ipa-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.paths.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: paths
+        env:
+          FROM: ${{ github.event.before }}
+          TO: ${{ github.event.pull_request.head.sha }}
+        run: |
+          build=true
+          if [[ -n "$FROM" && -n "$TO" ]] && git cat-file -e "$FROM^{commit}" 2>/dev/null; then
+            if git diff --quiet "$FROM" "$TO" -- ios managed ui/launcher external .gitmodules global.json .github/workflows android/native/mobile-terraria; then
+              build=false
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+  portable:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    uses: ./.github/workflows/ios-portable.yml
+  jit-only-overlay:
+    needs: changes
+    if: needs.changes.outputs.build == 'true' && ((github.event_name == 'pull_request' && github.head_ref == 'qualification/native-ios') || (github.event_name == 'workflow_dispatch' && inputs.jit_only))
+    # Use the same selectable Apple host as IPA packaging. The default Intel
+    # runner has completed qualification builds; the macos-15 ARM pool twice
+    # cancelled the overlay before assigning a runner. Target remains ios-arm64.
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native runtime build prerequisites
+        run: brew install cmake ninja pkg-config
+      - name: Build clean JIT-only CoreCLR overlay
+        run: bash ios/scripts/build-jit-only-overlay.sh
+      - name: Preserve compiled runtime products for packaging failure analysis
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jit-only-raw-products
+          path: |
+            build/jit-only/runtime-src/artifacts/bin/coreclr/ios.arm64.Release/libcoreclr.dylib
+            build/jit-only/runtime-src/artifacts/bin/coreclr/ios.arm64.Release/libclrjit.dylib
+            build/jit-only/runtime-src/artifacts/bin/coreclr/ios.arm64.Release/IL/System.Private.CoreLib.dll
+            build/jit-only/runtime-src/artifacts/obj/coreclr/ios.arm64.Release/CMakeCache.txt
+            build/jit-only/coreclr-symbols.txt
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload matching native symbolication files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jit-only-symbolication
+          path: build/jit-only/symbolication/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload pinned-source runtime candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: coreclr-ios-jit-only-overlay
+          path: build/jit-only/coreclr-ios-arm64-jit-only.tar.gz
+          if-no-files-found: error
+          retention-days: 14
   build-ios-ipa:
-    runs-on: macos-15
+    needs: [portable, jit-only-overlay]
+    if: ${{ always() && needs.portable.result == 'success' && (needs.jit-only-overlay.result == 'success' || needs.jit-only-overlay.result == 'skipped') }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 45
     permissions:
       contents: write
@@ -31,10 +119,35 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Type-check all iOS entry points against the device SDK
+        run: |
+          xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -import-objc-header ios/native/include/ios_host.h ios/app/*.swift
+
+      - name: Identify Apple toolchain and pinned submodules
+        id: native
+        run: |
+          digest="$( (xcodebuild -version; xcrun --sdk iphoneos --show-sdk-build-version; git submodule status --recursive) | shasum -a 256 | cut -d' ' -f1)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Restore native build cache
+        id: restore-native
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/ios/native
+            build/ios/converter
+          key: ios-native-cmake3.31.6-${{ runner.arch }}-${{ steps.native.outputs.digest }}-${{ hashFiles('ios/native/**', 'ios/qualification/**', 'android/native/mobile-terraria/**', 'ios/scripts/build-ipa.sh') }}
+
+      - name: Install pinned native build tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tml-cmake"
+          "$RUNNER_TEMP/tml-cmake/bin/pip" install cmake==3.31.6
+          echo "$RUNNER_TEMP/tml-cmake/bin" >> "$GITHUB_PATH"
+
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "10.0.x"
+          global-json-file: global.json
 
       - name: Setup Node.js & build React launcher UI
         uses: actions/setup-node@v4
@@ -47,34 +160,30 @@ jobs:
         shell: bash
         run: |
           npm --prefix ui/launcher ci
-          npm --prefix ui/launcher run build
+          npm --prefix ui/launcher run build -- --mode ios
 
       - name: Cache .NET iOS runtime pack
         uses: actions/cache@v4
         with:
           path: build/ios-cache
-          key: ios-coreclr-runtime-11.0.0-jit-v1
+          key: ios-deps-${{ hashFiles('ios/scripts/fetch-ios-runtime.sh', '.github/workflows/ios-build.yml') }}
 
       - name: Fetch compile-only tModLoader references (optional)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.fetch_tml_references != false }}
-        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p build/ios-cache build/game-references
           TML_ZIP="build/ios-cache/tModLoader.zip"
           if [[ ! -f "${TML_ZIP}" ]]; then
-            URL="$(curl -fsSL https://api.github.com/repos/tModLoader/tModLoader/releases/latest \
-              | python3 -c "import sys, json; assets = json.load(sys.stdin).get('assets', []); print(next((a['browser_download_url'] for a in assets if a['name'] == 'tModLoader.zip'), ''))")"
-            if [[ -n "${URL}" ]]; then
-              curl -fsSL "${URL}" -o "${TML_ZIP}"
-            fi
+            curl -fsSL --retry 3 https://github.com/tModLoader/tModLoader/releases/download/v2025.12.3.0/tModLoader.zip -o "${TML_ZIP}"
           fi
           if [[ -f "${TML_ZIP}" ]]; then
+            echo "60dd4d8cdbd3ed8c5e0246807214a6b2551810d9fc2262192083082b346a29fc  ${TML_ZIP}" | shasum -a 256 -c -
             TMP_REF="$(mktemp -d)"
             unzip -q -o "${TML_ZIP}" -d "${TMP_REF}"
             find "${TMP_REF}" -type f -name '*.dll' \
-              ! -path '*/ref/*' \
+              ! -path '*/ref/*' ! -path '*/native/*' \
               ! -name '*CodeAssist*.dll' \
               ! -name '*Analyzer*.dll' \
               ! -name 'MonoMod*.dll' \
@@ -84,13 +193,72 @@ jobs:
             echo "Staged $(ls build/game-references/*.dll | wc -l | tr -d ' ') reference DLLs."
           fi
 
+      - name: Verify release preparation and original installation verifier
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.fetch_tml_references != false }}
+        run: |
+          mkdir -p build/input-tests
+          cc -std=c11 -Wall -Wextra -Werror -dynamiclib managed/MobileLauncher.Ios.Tests/native-input-shim.c -o build/input-tests/libinput-shim.dylib
+          dotnet run --project managed/MobileLauncher.Ios.Tests -c Release -- --release-assembly build/game-references/tModLoader.dll --native-input-shim build/input-tests/libinput-shim.dylib
+
+      - name: Verify the real launcher preparation path with the release package
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.fetch_tml_references != false }}
+        run: |
+          mkdir -p build/preparation-tests
+          cc -std=c11 -Wall -Wextra -Werror -fPIC -c managed/MobileLauncher.Preparation.Tests/checkpoint-shim.c -o build/preparation-tests/checkpoint-shim.o
+          c++ -std=c++17 -Wall -Wextra -Werror -dynamiclib -Iios/native/include ios/native/src/ios_library_inventory.cpp build/preparation-tests/checkpoint-shim.o -o build/preparation-tests/libcheckpoint-shim.dylib
+          dotnet run --project managed/MobileLauncher.Preparation.Tests -c Release -- --native-shim build/preparation-tests/libcheckpoint-shim.dylib --release-assembly build/game-references/tModLoader.dll
+
+      - name: Verify native library discovery and preparation cache cleanup
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -Iios/native/include ios/native/src/ios_library_inventory.cpp ios/tests/LibraryInventoryTests.cpp -o "$RUNNER_TEMP/tml-library-inventory-tests"
+          "$RUNNER_TEMP/tml-library-inventory-tests"
+
+      - name: Verify interpreter and JIT runtime isolation
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -pthread -Iios/tests/stubs -Iios/native/include ios/tests/RuntimeProfileTests.cpp -o "$RUNNER_TEMP/tml-runtime-profile-tests"
+          "$RUNNER_TEMP/tml-runtime-profile-tests"
+
+      - name: Verify native software keyboard request handling
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -Iios/native/include ios/tests/KeyboardRequestTests.cpp -o "$RUNNER_TEMP/tml-keyboard-request-tests"
+          "$RUNNER_TEMP/tml-keyboard-request-tests"
+
+      - name: Verify direct touch coordinates and frame delivery
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Iios/tests/native-input-shims ios/tests/TouchInputTests.c -o "$RUNNER_TEMP/tml-touch-input-tests"
+          "$RUNNER_TEMP/tml-touch-input-tests"
+
+      - name: Download clean JIT-only runtime candidate
+        if: needs.jit-only-overlay.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: coreclr-ios-jit-only-overlay
+          path: build/jit-only
+
       - name: Build unsigned iOS IPA
         env:
           IOS_BUILD_NUMBER: ${{ github.run_number }}
         shell: bash
         run: |
           chmod +x ios/scripts/fetch-ios-runtime.sh ios/scripts/build-ipa.sh
+          if [[ "${{ needs.jit-only-overlay.result }}" == "success" ]]; then
+            export IOS_CORECLR_JIT_KIND=jit-only
+            export IOS_CORECLR_JIT_TARBALL="$PWD/build/jit-only/coreclr-ios-arm64-jit-only.tar.gz"
+            test -s "$IOS_CORECLR_JIT_TARBALL"
+          fi
           bash ios/scripts/build-ipa.sh
+
+      - name: Verify packaged launcher avoids interpreter formatting crash
+        run: dotnet run --project managed/MobileLauncher.Preparation.Tests -c Release -- --verify-ipa build/ios/tMLPocket-ios-unsigned.ipa
+
+      - name: Cache compiled native dependencies
+        if: ${{ !cancelled() && steps.restore-native.outputs.cache-hit != 'true' && hashFiles('build/ios/converter/converter/libterraria_converter.dylib', 'build/ios/native/libmain.dylib') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/ios/native
+            build/ios/converter
+          key: ${{ steps.restore-native.outputs.cache-primary-key }}
 
       - name: Generate AltStore / SideStore source.json
         shell: bash
@@ -142,15 +310,24 @@ jobs:
           pathlib.Path("build/ios/source.json").write_text(json.dumps(source, indent=2) + "\n")
           PY
 
-      - name: Upload iOS PoC IPA artifact
+      - name: Name candidate IPA
+        run: |
+          KIND=""
+          if [[ "${{ needs.jit-only-overlay.result }}" == "success" ]]; then KIND="-jit-only"; fi
+          NAME="tMLPocket-iOS-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA::8}${KIND}.ipa"
+          cp build/ios/tMLPocket-ios-unsigned.ipa "build/ios/$NAME"
+          echo "IPA_NAME=$NAME" >> "$GITHUB_ENV"
+
+      - name: Upload qualification IPA
         uses: actions/upload-artifact@v4
         with:
-          name: tMLPocket-ios-poc-ipa
-          path: build/ios/tMLPocket-ios-unsigned.ipa
+          name: ${{ env.IPA_NAME }}
+          path: build/ios/${{ env.IPA_NAME }}
           if-no-files-found: error
           retention-days: 14
 
       - name: Publish ios-latest GitHub Pre-Release
+        if: ${{ inputs.publish && github.ref == 'refs/heads/main' && needs.jit-only-overlay.result == 'skipped' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash

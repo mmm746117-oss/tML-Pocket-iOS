@@ -45,13 +45,22 @@ public static class IosPlatformSetup
 
     public static void Initialize()
     {
+        bool noJit = IsInterpreterMode();
+        string? runtimeFlavor = Environment.GetEnvironmentVariable("TML_IOS_RUNTIME_FLAVOR");
+        // Validate every invocation before the once-only setup flag. A rejected
+        // profile must still be rejected if the host is invoked again after failure.
+        if (runtimeFlavor == "interpreter" &&
+            (!noJit || System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled))
+        {
+            throw new InvalidOperationException(
+                "The selected interpreter runtime does not match its CoreLib or execution mode. Restart the guest with a complete app build.");
+        }
         if (Interlocked.Exchange(ref _initialized, 1) != 0)
         {
             return;
         }
 
         AssemblyLoadContext.Default.ResolvingUnmanagedDll += ResolveIosNativeLibrary;
-        bool noJit = IsInterpreterMode();
         bool cecilPatch = UseCecilPatcher();
         if (!cecilPatch)
         {
@@ -61,24 +70,29 @@ public static class IosPlatformSetup
         {
             Environment.SetEnvironmentVariable("TML_IOS_NOJIT", "1");
             Console.WriteLine(
-                $"[MobileLauncher.Ios] No-JIT interpreter mode active (DOTNET_InterpMode={Environment.GetEnvironmentVariable("DOTNET_InterpMode") ?? "<auto>"}, " +
-                $"jit={(NativeIosMonoMod.IsJitEnabled() != 0 ? "enabled" : "disabled")}, clrjit={(HasActiveClrJit() ? "active" : "inactive")}); " +
+                "[MobileLauncher.Ios] No-JIT interpreter mode active (DOTNET_InterpMode=" +
+                (Environment.GetEnvironmentVariable("DOTNET_InterpMode") ?? "<auto>") + ", " +
+                "jit=" + (NativeIosMonoMod.IsJitEnabled() != 0 ? "enabled" : "disabled") +
+                ", clrjit=" + (HasActiveClrJit() ? "active" : "inactive") + "); " +
                 "using Cecil pre-patcher (skipped MonoMod PlatformTriple setup).");
         }
         else
         {
             Console.WriteLine(
-                $"[MobileLauncher.Ios] RyuJIT mode active with Cecil pre-patcher (DOTNET_InterpMode={Environment.GetEnvironmentVariable("DOTNET_InterpMode") ?? "0"}, " +
-                $"jit={(NativeIosMonoMod.IsJitEnabled() != 0 ? "enabled" : "disabled")}); skipped native MonoMod detours for TXM/W^X safety.");
+                "[MobileLauncher.Ios] RyuJIT mode active with Cecil pre-patcher (DOTNET_InterpMode=" +
+                (Environment.GetEnvironmentVariable("DOTNET_InterpMode") ?? "0") + ", " +
+                "jit=" + (NativeIosMonoMod.IsJitEnabled() != 0 ? "enabled" : "disabled") +
+                "); skipped native MonoMod detours for TXM/W^X safety.");
         }
 
         Console.WriteLine(
-            $"[MobileLauncher.Ios] Platform setup complete: " +
-            $"runtime={RuntimeInformation.FrameworkDescription}, " +
-            $"arch={RuntimeInformation.ProcessArchitecture}, " +
-            $"jit={(NativeIosMonoMod.IsJitEnabled() != 0 ? "enabled" : "disabled")}, " +
-            $"dynCodeCompiled={System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled}, " +
-            $"noJit={noJit}, cecilPatch={cecilPatch}");
+            "[MobileLauncher.Ios] Platform setup complete: " +
+            "runtime=" + RuntimeInformation.FrameworkDescription + ", " +
+            "flavor=" + (runtimeFlavor ?? "unspecified") + ", " +
+            "arch=" + RuntimeInformation.ProcessArchitecture.ToString() + ", " +
+            "jit=" + (NativeIosMonoMod.IsJitEnabled() != 0 ? "enabled" : "disabled") + ", " +
+            "dynCodeCompiled=" + System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled.ToString() + ", " +
+            "noJit=" + noJit.ToString() + ", cecilPatch=" + cecilPatch.ToString());
     }
 
     private static IntPtr ResolveIosNativeLibrary(Assembly assembly, string libraryName)
@@ -89,11 +103,23 @@ public static class IosPlatformSetup
         }
 
         string stem = NormalizeLibraryStem(libraryName);
+        string? runtimeDirectory = Environment.GetEnvironmentVariable("TML_IOS_RUNTIME_NATIVE_DIR");
+        if (!string.IsNullOrWhiteSpace(runtimeDirectory) &&
+            (stem.StartsWith("System.", StringComparison.Ordinal) || stem is "coreclr" or "clrjit" or "clrinterpreter"))
+        {
+            // These libraries must come from the same profile as CoreCLR/CoreLib.
+            // Returning zero here would let another profile's @rpath copy win.
+            if (IsInterpreterMode() && (stem is "clrjit" or "clrinterpreter"))
+                throw new DllNotFoundException("The interpreter profile does not load a separate " + stem + " library.");
+            string runtimePath = Path.Combine(runtimeDirectory, "lib" + stem + ".dylib");
+            if (NativeLibrary.TryLoad(runtimePath, out IntPtr runtimeHandle)) return runtimeHandle;
+            throw new DllNotFoundException("The selected runtime library could not be loaded: " + runtimePath);
+        }
         string[] candidates =
         {
-            $"@rpath/lib{stem}.dylib",
-            $"@executable_path/Frameworks/lib{stem}.dylib",
-            $"lib{stem}.dylib",
+            "@rpath/lib" + stem + ".dylib",
+            "@executable_path/Frameworks/lib" + stem + ".dylib",
+            "lib" + stem + ".dylib",
             libraryName
         };
 
@@ -156,8 +182,9 @@ public static class IosPlatformSetup
         var runtime = new IosRuntimeProxy(innerRuntime);
         PlatformTriple.SetPlatformTriple(new PlatformTriple(arch, system, runtime));
         Console.WriteLine(
-            $"[MobileLauncher.Ios] Installed MonoMod PlatformTriple: " +
-            $"sys={system.GetType().Name}, arch={arch.GetType().Name}, rt={innerRuntime.GetType().Name}, jitHook={runtime.JitHookEnabled}");
+            "[MobileLauncher.Ios] Installed MonoMod PlatformTriple: " +
+            "sys=" + system.GetType().Name + ", arch=" + arch.GetType().Name +
+            ", rt=" + innerRuntime.GetType().Name + ", jitHook=" + runtime.JitHookEnabled.ToString());
     }
 
     private sealed class IosRuntimeProxy : IRuntime, IInitialize<PlatformTriple>, IInitialize
@@ -236,6 +263,8 @@ public static class IosPlatformSetup
 
     internal static unsafe bool HasActiveClrJit()
     {
+        // A diagnostic must not load the JIT profile into an interpreter process.
+        if (IsInterpreterMode()) return false;
         string[] candidates =
         {
             "@rpath/libclrjit.dylib",

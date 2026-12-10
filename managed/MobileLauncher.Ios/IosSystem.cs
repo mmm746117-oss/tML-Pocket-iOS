@@ -89,7 +89,8 @@ internal sealed class IosSystem : ISystem
             if (result != 0)
             {
                 throw new InvalidOperationException(
-                    $"iOS MonoMod PatchData failed at 0x{patchTarget.ToInt64():X} (len={data.Length}, kind={targetKind}, err={result}). " +
+                    "iOS MonoMod PatchData failed at 0x" + patchTarget.ToInt64().ToString("X") +
+                    " (len=" + data.Length.ToString() + ", kind=" + targetKind.ToString() + ", err=" + result.ToString() + "). " +
                     "Ensure JIT is enabled via StikDebug/StikJIT.");
             }
         }

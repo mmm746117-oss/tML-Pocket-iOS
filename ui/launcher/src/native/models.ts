@@ -87,6 +87,18 @@ export interface NativeInstalledTerraria {
   active: boolean;
   hasPeTextures: boolean;
 }
+export type IosTerrariaResourceKind = 'desktop' | 'mobile';
+export interface IosTerrariaResources {
+  desktopPresent: boolean;
+  desktopPath: string;
+  desktopContentDetected: boolean;
+  desktopContentPath: string | null;
+  desktopExecutablePresent: boolean;
+  desktopExecutablePath: string | null;
+  desktopSource: string | null;
+  mobilePresent: boolean;
+  mobilePath: string;
+}
 export interface NativeInstance {
   id: string;
   name: string;
@@ -118,6 +130,19 @@ export interface NativeSnapshot {
   terrariaSource?: TerrariaSource | null;
   installedTerraria?: NativeInstalledTerraria[];
   tml: string | null;
+  tmlVersionIssue?: string | null;
+  qualificationTmlTag?: string;
+  qualificationTerrariaVersion?: string;
+  mobileSoundEffects?: number;
+  mobileImages?: number;
+  mobileArtworkPrepared?: boolean;
+  mobileUnresolvedImages?: number;
+  mobileMusicChecked?: boolean;
+  mobileMusicTracks?: number;
+  mobileMissingMusicTracks?: number;
+  mobileContentPrepared?: boolean;
+  mobileContentChecked?: boolean;
+  iosResources?: IosTerrariaResources;
   installedVersions?: NativeInstalledVersion[];
   instances?: NativeInstance[];
   activeInstance?: string;
@@ -136,6 +161,8 @@ export interface NativeRelease {
   name: string;
   preview: boolean;
   size: number;
+  qualificationBaseline?: boolean;
+  terrariaVersion?: string;
 }
 export interface ReleasePage {
   source: 'gitee' | 'github';

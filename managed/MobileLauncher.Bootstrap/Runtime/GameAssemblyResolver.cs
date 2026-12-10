@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Runtime.Loader;
 
 namespace MobileLauncher.Bootstrap.Runtime;
@@ -14,15 +16,18 @@ public sealed class GameAssemblyResolver : IDisposable
     public GameAssemblyResolver(
         string assemblyDirectory,
         string? compatibilityDirectory = null,
-        string? overrideDirectory = null)
+        string? overrideDirectory = null,
+        string[]? libraryFiles = null)
     {
+        if (IsIosRuntime() && libraryFiles is null)
+            throw new ArgumentException("iOS game resolution requires the library inventory captured during preparation.", nameof(libraryFiles));
         _assemblyDirectory = Path.GetFullPath(assemblyDirectory);
         _compatibilityDirectory = compatibilityDirectory;
         _overrideDirectory = string.IsNullOrWhiteSpace(overrideDirectory)
             ? null
             : Path.GetFullPath(overrideDirectory);
         _assemblyIndex = new Lazy<IReadOnlyDictionary<string, string[]>>(
-            () => BuildAssemblyIndex(Path.Combine(_assemblyDirectory, "Libraries")),
+            () => BuildAssemblyIndex(Path.Combine(_assemblyDirectory, "Libraries"), libraryFiles),
             LazyThreadSafetyMode.ExecutionAndPublication);
         AssemblyLoadContext.Default.Resolving += OnResolving;
         AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
@@ -42,29 +47,35 @@ public sealed class GameAssemblyResolver : IDisposable
 
         searchDirectories.Add(_assemblyDirectory);
         var assemblyFile = requestedAssembly.Name + ".dll";
-        var candidates = new List<string>();
+        var directCandidates = new List<string>();
         foreach (var directory in searchDirectories)
         {
             var candidate = Path.Combine(directory, assemblyFile);
             if (File.Exists(candidate))
             {
-                candidates.Add(candidate);
+                directCandidates.Add(candidate);
             }
         }
 
-        if (_assemblyIndex.Value.TryGetValue(assemblyFile, out var indexedCandidates))
+        // Patched and app-owned assemblies normally resolve here. Do not scan every
+        // imported library merely to confirm an exact match already found on disk.
+        var resolvedPath = directCandidates.FirstOrDefault(candidate =>
+            MatchesAssembly(candidate, requestedAssembly, requireExactVersion: true));
+        if (resolvedPath is not null)
         {
-            candidates.AddRange(indexedCandidates);
+            return resolvedPath;
         }
 
-        var resolvedPath = candidates.FirstOrDefault(candidate =>
+        _assemblyIndex.Value.TryGetValue(assemblyFile, out var indexedCandidates);
+        indexedCandidates ??= [];
+        // Preserve exact-version preference across all locations before accepting
+        // a different version from an override or compatibility directory.
+        resolvedPath = indexedCandidates.FirstOrDefault(candidate =>
             MatchesAssembly(candidate, requestedAssembly, requireExactVersion: true));
-        resolvedPath ??= candidates.FirstOrDefault(candidate =>
+        resolvedPath ??= directCandidates.FirstOrDefault(candidate =>
             MatchesAssembly(candidate, requestedAssembly, requireExactVersion: false));
-        if (resolvedPath is null)
-        {
-            return null;
-        }
+        resolvedPath ??= indexedCandidates.FirstOrDefault(candidate =>
+            MatchesAssembly(candidate, requestedAssembly, requireExactVersion: false));
 
         return resolvedPath;
     }
@@ -77,7 +88,7 @@ public sealed class GameAssemblyResolver : IDisposable
             return null;
         }
 
-        Console.WriteLine($"[MobileLauncher.Bootstrap] Resolved {requestedAssembly.FullName} from {path}");
+        Console.WriteLine("[MobileLauncher.Bootstrap] Resolved " + requestedAssembly.FullName + " from " + path);
         return context.LoadFromAssemblyPath(path);
     }
 
@@ -90,15 +101,19 @@ public sealed class GameAssemblyResolver : IDisposable
         AppDomain.CurrentDomain.AssemblyResolve -= OnAssemblyResolve;
     }
 
-    private static IReadOnlyDictionary<string, string[]> BuildAssemblyIndex(string libraryDirectory)
+    private static IReadOnlyDictionary<string, string[]> BuildAssemblyIndex(string libraryDirectory, string[]? libraryFiles)
     {
-        if (!Directory.Exists(libraryDirectory))
+        // A supplied snapshot, including an empty one, is authoritative. In iOS
+        // launches this came from the native worker; do not scan again on first bind.
+        if (libraryFiles is null && !Directory.Exists(libraryDirectory))
         {
             return new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         }
 
-        return Directory.EnumerateFiles(libraryDirectory, "*.dll", SearchOption.AllDirectories)
-            .Where(path => !IsReferenceAssembly(path))
+        IEnumerable<string> files = libraryFiles is not null
+            ? libraryFiles
+            : Directory.EnumerateFiles(libraryDirectory, "*.dll", SearchOption.AllDirectories);
+        return files
             .Select(path => (Name: Path.GetFileName(path)!, Path: path))
             .GroupBy(file => file.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(
@@ -112,14 +127,16 @@ public sealed class GameAssemblyResolver : IDisposable
 
     private static int GetAssemblyCandidatePriority(string path)
     {
+        string separator = Path.DirectorySeparatorChar.ToString();
+        string runtimeDirectory = separator + "runtimes" + separator;
         if (IsIosRuntime())
         {
-            if (path.Contains($"{Path.DirectorySeparatorChar}runtimes{Path.DirectorySeparatorChar}ios", StringComparison.OrdinalIgnoreCase) ||
-                path.Contains($"{Path.DirectorySeparatorChar}runtimes{Path.DirectorySeparatorChar}osx", StringComparison.OrdinalIgnoreCase))
+            if (path.Contains(runtimeDirectory + "ios", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains(runtimeDirectory + "osx", StringComparison.OrdinalIgnoreCase))
             {
                 return 0;
             }
-            if (path.Contains($"{Path.DirectorySeparatorChar}runtimes{Path.DirectorySeparatorChar}unix{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+            if (path.Contains(runtimeDirectory + "unix" + separator, StringComparison.OrdinalIgnoreCase))
             {
                 return 1;
             }
@@ -127,14 +144,14 @@ public sealed class GameAssemblyResolver : IDisposable
 
         if (IsAndroidRuntime() &&
             path.Contains(
-                $"{Path.DirectorySeparatorChar}runtimes{Path.DirectorySeparatorChar}linux{Path.DirectorySeparatorChar}",
+                runtimeDirectory + "linux" + separator,
                 StringComparison.OrdinalIgnoreCase))
         {
             return 0;
         }
 
         if (path.Contains(
-                $"{Path.DirectorySeparatorChar}runtimes{Path.DirectorySeparatorChar}",
+                runtimeDirectory,
                 StringComparison.OrdinalIgnoreCase))
         {
             return 1;
@@ -155,33 +172,45 @@ public sealed class GameAssemblyResolver : IDisposable
             !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TML_IOS"));
     }
 
-    private static bool IsReferenceAssembly(string path)
+    private static bool IsReferenceAssembly(MetadataReader metadata)
     {
-        var probeContext = new AssemblyLoadContext(
-            $"MobileLauncher.Bootstrap.ReferenceProbe.{Guid.NewGuid():N}",
-            isCollectible: true);
-        try
+        foreach (var handle in metadata.GetAssemblyDefinition().GetCustomAttributes())
         {
-            // Probe from bytes so collectible assembly inspection never locks the
-            // user's package files on Windows while the context awaits GC.
-            using var stream = File.OpenRead(path);
-            probeContext.LoadFromStream(stream);
-            return false;
+            var attribute = metadata.GetCustomAttribute(handle);
+            EntityHandle declaringType = attribute.Constructor.Kind switch
+            {
+                HandleKind.MemberReference => metadata.GetMemberReference(
+                    (MemberReferenceHandle)attribute.Constructor).Parent,
+                HandleKind.MethodDefinition => metadata.GetMethodDefinition(
+                    (MethodDefinitionHandle)attribute.Constructor).GetDeclaringType(),
+                _ => default
+            };
+            StringHandle name;
+            StringHandle @namespace;
+            if (declaringType.Kind == HandleKind.TypeReference)
+            {
+                var type = metadata.GetTypeReference((TypeReferenceHandle)declaringType);
+                name = type.Name;
+                @namespace = type.Namespace;
+            }
+            else if (declaringType.Kind == HandleKind.TypeDefinition)
+            {
+                var type = metadata.GetTypeDefinition((TypeDefinitionHandle)declaringType);
+                name = type.Name;
+                @namespace = type.Namespace;
+            }
+            else
+            {
+                continue;
+            }
+
+            if (metadata.StringComparer.Equals(name, "ReferenceAssemblyAttribute") &&
+                metadata.StringComparer.Equals(@namespace, "System.Runtime.CompilerServices"))
+            {
+                return true;
+            }
         }
-        catch (BadImageFormatException exception)
-        {
-            return exception.Message.Contains(
-                "Reference assemblies cannot be loaded",
-                StringComparison.OrdinalIgnoreCase);
-        }
-        catch (Exception exception) when (exception is IOException or FileLoadException)
-        {
-            return false;
-        }
-        finally
-        {
-            probeContext.Unload();
-        }
+        return false;
     }
 
     private static bool MatchesAssembly(
@@ -191,25 +220,57 @@ public sealed class GameAssemblyResolver : IDisposable
     {
         try
         {
-            var candidate = AssemblyName.GetAssemblyName(path);
-            if (!string.Equals(candidate.Name, requestedAssembly.Name, StringComparison.OrdinalIgnoreCase))
+            // Inspect only requested candidates, without loading imported code into
+            // a temporary runtime context. This also rejects reference assemblies
+            // placed in direct/override directories, not just Libraries/ref/.
+            using var stream = File.OpenRead(path);
+            using var pe = new PEReader(stream);
+            if (!pe.HasMetadata)
+            {
+                return false;
+            }
+            var metadata = pe.GetMetadataReader();
+            if (!metadata.IsAssembly)
+            {
+                return false;
+            }
+            var definition = metadata.GetAssemblyDefinition();
+            if (!string.Equals(metadata.GetString(definition.Name), requestedAssembly.Name, StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
 
             if (requireExactVersion && requestedAssembly.Version is not null &&
                 requestedAssembly.Version != new Version(0, 0, 0, 0) &&
-                candidate.Version != requestedAssembly.Version)
+                definition.Version != requestedAssembly.Version)
+            {
+                return false;
+            }
+
+            if (IsReferenceAssembly(metadata))
             {
                 return false;
             }
 
             var requestedToken = requestedAssembly.GetPublicKeyToken();
+            if (requestedToken is null || requestedToken.Length == 0)
+            {
+                return true;
+            }
+            var candidate = new AssemblyName();
+            var publicKey = metadata.GetBlobBytes(definition.PublicKey);
+            if ((definition.Flags & AssemblyFlags.PublicKey) != 0)
+            {
+                candidate.SetPublicKey(publicKey);
+            }
+            else
+            {
+                candidate.SetPublicKeyToken(publicKey);
+            }
             var candidateToken = candidate.GetPublicKeyToken();
-            return requestedToken is null || requestedToken.Length == 0 ||
-                candidateToken is not null && requestedToken.SequenceEqual(candidateToken);
+            return candidateToken is not null && requestedToken.SequenceEqual(candidateToken);
         }
-        catch (Exception exception) when (exception is IOException or BadImageFormatException)
+        catch (Exception exception) when (exception is IOException or BadImageFormatException or UnauthorizedAccessException)
         {
             return false;
         }

@@ -1,6 +1,7 @@
-import type { NativeSnapshot } from './models';
+import type { IosTerrariaResourceKind, NativeSnapshot } from './models';
 
 interface NativePort {
+  platform?: string;
   postMessage(message: string): void;
   onmessage: ((event: { data: string }) => void) | null;
 }
@@ -11,6 +12,7 @@ declare global {
 }
 
 export const nativeMode = typeof window.LauncherNative?.postMessage === 'function';
+export const iosMode = nativeMode && window.LauncherNative?.platform === 'ios';
 const waiting = new Map<
   string,
   {
@@ -71,6 +73,7 @@ export function nativeRequest<T = unknown>(method: string, params: object = {}):
               'state',
               'import',
               'import.pick',
+              'terraria.mobile.artwork',
               'launch',
               'backups.create',
               'backups.restore',
@@ -81,6 +84,7 @@ export function nativeRequest<T = unknown>(method: string, params: object = {}):
               'versions.uninstall',
               'instances.delete',
               'terraria.uninstall',
+              'terraria.resources.remove',
               'files.export',
               'export',
               'store.gog.authorize',
@@ -100,6 +104,10 @@ export function nativeRequest<T = unknown>(method: string, params: object = {}):
       reject(error);
     }
   });
+}
+
+export function removeIosTerrariaResources(kind: IosTerrariaResourceKind) {
+  return nativeRequest<{ removed: boolean }>('terraria.resources.remove', { kind, confirmed: true });
 }
 
 export function onNativeSnapshot(listener: (snapshot: NativeSnapshot) => void) {

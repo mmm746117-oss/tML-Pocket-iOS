@@ -74,7 +74,7 @@ export function useNativeActions(launcher: LauncherContextValue) {
       } else {
         if (kind === 'texture') window.dispatchEvent(new Event('launcher-textures-imported'));
         notify(
-          kind === 'terraria-gog'
+          isIos ? 'Import finished. Runtime and gameplay qualification are separate checks.' : kind === 'terraria-gog'
             ? t('GOG 资源已导入并校验，无需登录即可启动。')
             : t('文件已导入并校验。'),
           '配置',

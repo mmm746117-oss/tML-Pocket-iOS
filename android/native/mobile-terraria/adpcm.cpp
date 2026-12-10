@@ -90,4 +90,39 @@ Bytes encodeMsAdpcm(View pcm, int channels)
     }
     return output;
 }
+
+size_t AdpcmWriter::push(std::ostream &output, View pcm, int channels)
+{
+    require(channels == 1 || channels == 2, "Invalid ADPCM channel count");
+    const size_t blockBytes = adpcmFramesPerBlock * channels * 2;
+    size_t written = 0;
+    if (pendingSize > 0) {
+        const size_t take = std::min(pcm.size(), blockBytes - pendingSize);
+        std::copy_n(pcm.begin(), take, pending.begin() + pendingSize);
+        pendingSize += take;
+        pcm = pcm.subspan(take);
+        if (pendingSize < blockBytes) return 0;
+        written += finish(output, channels);
+    }
+    const size_t complete = pcm.size() - pcm.size() % blockBytes;
+    if (complete > 0) {
+        const auto block = encodeMsAdpcm(pcm.first(complete), channels);
+        write(output, block);
+        written += block.size();
+    }
+    auto tail = pcm.subspan(complete);
+    std::ranges::copy(tail, pending.begin());
+    pendingSize = tail.size();
+    return written;
+}
+
+size_t AdpcmWriter::finish(std::ostream &output, int channels)
+{
+    if (pendingSize == 0) return 0;
+    const auto block = encodeMsAdpcm(View(pending).first(pendingSize), channels);
+    write(output, block);
+    pendingSize = 0;
+    return block.size();
+}
+
 }

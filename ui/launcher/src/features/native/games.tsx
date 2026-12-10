@@ -5,12 +5,13 @@ import { LabeledSelect, Select } from '../../components/form-controls';
 import { useEffect, useRef, useState } from 'react';
 import { Badge, Button } from '../../components/ui';
 import { useTranslation } from '../../i18n';
-import { nativeRequest } from '../../native/bridge';
+import { iosMode, nativeRequest } from '../../native/bridge';
 import type { TerrariaSource } from '../../native/models';
 import { useLauncher } from '../../state/launcher';
 import { useGameActions } from '../game-actions';
 import { NativeReleaseCatalog } from './release-catalog';
 import { useNativeActions } from './actions';
+import { IosTerrariaResources } from './ios-resources';
 
 const editions = [
   { source: 'steam', label: 'Steam' },
@@ -28,15 +29,7 @@ export function NativeGamesPage() {
   const launcher = useLauncher();
   const { openDialog, closeDialog, notify } = launcher;
   const { importFile, installedVersions } = useNativeActions(launcher);
-  const isIos = (window as { LauncherNative?: { platform?: string } }).LauncherNative?.platform === 'ios';
-  const importConvertedMobileContent = () => {
-    closeDialog(false);
-    void nativeRequest('import.pick', { kind: 'terraria-mobile-content' }).then((imported) => {
-      if (imported && typeof imported === 'object' && 'external' in imported) {
-        notify('External files saved in Imports. Not installed; conversion is required.');
-      } else if (imported) notify('Content imported. Format preflight passed; gameplay compatibility is not yet verified.');
-    }).catch((failure: Error) => notify(failure.message));
-  };
+  const isIos = iosMode;
   const [library, setLibrary] = useState<'terraria' | 'tml'>('terraria');
   const [gogAccount, setGogAccount] = useState<{ phase: string; owned: boolean } | null>(null);
   const gogOwned = gogAccount?.phase === 'ready' && gogAccount.owned;
@@ -114,15 +107,6 @@ export function NativeGamesPage() {
   const installedEditions = nativeState?.installedTerraria ?? [];
   const install = (source: TerrariaSource) => {
     if (source === 'android') {
-      if (isIos) {
-        openDialog({
-          title: 'Terraria mobile on iOS',
-          description: 'Installed App Store apps cannot be scanned. Native mobile asset conversion is not implemented.',
-          body: <p>Choose a desktop-compatible Content ZIP or an external IPA. External packages are stored separately and are not installed until conversion is supported.</p>,
-          actions: <Button disabled={nativeState?.busy} onClick={importConvertedMobileContent}>Import IPA / Content ZIP</Button>,
-        });
-        return;
-      }
       openDialog({
         title: 'Terraria PE',
         description: t('本机 Terraria 资源'),
@@ -132,7 +116,7 @@ export function NativeGamesPage() {
     }
     openDialog({
       title: t('安装 {source} 版 Terraria', { source: source === 'steam' ? 'Steam' : 'GOG' }),
-      description: isIos ? 'Choose a Content ZIP, GOG Linux installer, or external package (stored without installation).' : t(source === 'steam' ? 'Steam ZIP' : 'GOG Linux .sh'),
+      description: t(source === 'steam' ? 'Steam ZIP' : 'GOG Linux .sh'),
       actions: (
         <>
           <Button
@@ -198,7 +182,7 @@ export function NativeGamesPage() {
             <h2 id="terraria-library-title">{t('Terraria 游戏管理')}</h2>
           </div>
           <div className="native-versions version-list">
-            <div className="terraria-editions">
+            {isIos ? <IosTerrariaResources onImportDesktop={importFile} /> : <div className="terraria-editions">
               {editions.map(({ source, label }) => {
                 const installed = installedEditions.find(
                   (edition) => edition.source === source,
@@ -223,14 +207,7 @@ export function NativeGamesPage() {
                         }}>{t(installed ? '管理' : '安装游戏')}</Button>
                       </div>
                     </header>
-                    {source === 'android' && isIos ? (
-                      <>
-                        <Button className="edition-action" disabled={disabled} onClick={importConvertedMobileContent}>
-                          <EditionIcon name="folder" />Import IPA / ZIP
-                        </Button>
-                        <small className="edition-hint" role="status">IPA files are stored, not converted.</small>
-                      </>
-                    ) : source === 'android' ? (
+                    {source === 'android' ? (
                       <>
                         <Button className="edition-action edition-convert" disabled={disabled || startingConversion || peStatus !== 'ready'} onClick={convertDetectedPackage}>
                           <EditionIcon name={peStatus === 'ready' ? 'unlock' : 'lock'} />{startingConversion || convertingPe ? `${t('正在转换…')}${convertingPe && nativeState.progress >= 0 ? ` ${nativeState.progress}%` : ''}` : t('转换资源')}
@@ -243,14 +220,14 @@ export function NativeGamesPage() {
                           <EditionIcon name="login" />{source === 'gog' && gogOwned ? t('下载游戏资源') : `${t('登录')} ${label}`}
                         </Button>
                         <Button className="edition-action" disabled={disabled} onClick={() => importFile(source === 'steam' ? 'terraria-steam' : 'terraria-gog')}>
-                          <EditionIcon name="folder" />{isIos ? (source === 'gog' ? 'Import EXE / SH / ZIP' : 'Local import') : t('本地导入')}
+                          <EditionIcon name="folder" />{t('本地导入')}
                         </Button>
                       </>
                     )}
                   </article>
                 );
               })}
-            </div>
+            </div>}
           </div>
         </section>
         <section
@@ -268,6 +245,11 @@ export function NativeGamesPage() {
                 {currentTml && <><Badge tone="green">{t('当前版本')}</Badge><Badge>{t(releaseChannel(currentTml))}</Badge></>}
                 {currentRelease && <span>{t('发布日期')} <time dateTime={currentRelease.published}>{currentRelease.published}</time></span>}
               </div>
+              {nativeState?.tmlVersionIssue
+                ? <p role="status">{nativeState.tmlVersionIssue}</p>
+                : nativeState?.qualificationTmlTag && (
+                  <p>iOS qualification uses tModLoader {nativeState.qualificationTmlTag} with Terraria {nativeState.qualificationTerrariaVersion} Content.</p>
+                )}
             </div>
             <div className="current-tml-switch">
               {availableVersions.length > 0 && <Select

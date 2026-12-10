@@ -12,11 +12,11 @@ internal static class ImportedWorkshopCompatibility
         foreach (var name in new[] { "SteamClient", "SteamAvailable" })
         {
             var property = workshop.GetProperty(name, Flags)
-                ?? throw new NotSupportedException($"This tML version is missing {workshop.FullName}.{name}.");
+                ?? throw new NotSupportedException("This tML version is missing " + workshop.FullName + "." + name + ".");
             property.SetValue(null, false);
         }
         var tags = workshop.GetMethod("InitializeModTags", Flags, null, Type.EmptyTypes, null)
-            ?? throw new NotSupportedException($"This tML version is missing workshop tag initialization.");
+            ?? throw new NotSupportedException("This tML version is missing workshop tag initialization.");
         tags.Invoke(null, null);
         Console.WriteLine("[ImportedGame] Workshop downloads are managed by the launcher; desktop Steam API is disabled.");
     }

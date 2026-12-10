@@ -54,12 +54,15 @@ endif()
 # feasibility build to compile/link the same conversion core without JNI.
 add_library(terraria_converter SHARED
     adpcm.cpp control_art.cpp converter.cpp fsb5.c lzx.cpp unity.cpp xnb.cpp
+    third-party/pvrtc/PVRTDecompress.cpp
     "${mobile_lz4_SOURCE_DIR}/lib/lz4.c"
 )
 if(ANDROID)
     target_sources(terraria_converter PRIVATE jni.cpp)
-elseif(APPLE AND TML_APPLE_CONVERTER_QUALIFICATION)
+elseif(TML_CONVERTER_QUALIFICATION)
+    target_compile_definitions(terraria_converter PRIVATE TML_CONVERTER_IOS_IMPORT)
     target_sources(terraria_converter PRIVATE
+        ios_music.cpp
         "${CMAKE_CURRENT_LIST_DIR}/../../../ios/qualification/ConverterSmoke.cpp")
     target_include_directories(terraria_converter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 else()
