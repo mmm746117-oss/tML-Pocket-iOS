@@ -90,6 +90,14 @@ jobs:
             build/jit-only/coreclr-symbols.txt
           if-no-files-found: ignore
           retention-days: 7
+      - name: Upload matching native symbolication files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jit-only-symbolication
+          path: build/jit-only/symbolication/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload pinned-source runtime candidate
         uses: actions/upload-artifact@v4
         with:

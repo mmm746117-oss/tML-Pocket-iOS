@@ -10,6 +10,8 @@
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <mach/mach.h>
 #include <mach/arm/thread_status.h>
+#include <mach/vm_map.h>
+#include <mach/vm_region.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #endif
@@ -185,6 +187,32 @@ bool previous_jit_startup_incomplete(const char* docs_dir) {
 // Sample the initializing thread without suspending it, calling into UIKit,
 // resolving symbols under the dyld lock, or trying to recover in-process.
 // Image bases are recorded before initialization to support offline symbolication.
+// Inspect existing mappings in this process only. Do not read their bytes,
+// change protections, or try to recover from a generated-code fault.
+void trace_startup_region(const char* label, uint64_t address) {
+    vm_address_t start = static_cast<vm_address_t>(address);
+    vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info{};
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    const kern_return_t result = vm_region_64(mach_task_self(), &start, &size,
+        VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &object);
+    if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
+    char row[320];
+    if (result == KERN_SUCCESS) {
+        const bool contains = address >= start && address - start < size;
+        std::snprintf(row, sizeof(row),
+            "init-region %s address=0x%llx contains=%d start=0x%llx size=0x%llx prot=%d maxprot=%d",
+            label, static_cast<unsigned long long>(address), contains ? 1 : 0,
+            static_cast<unsigned long long>(start), static_cast<unsigned long long>(size),
+            static_cast<int>(info.protection), static_cast<int>(info.max_protection));
+    } else {
+        std::snprintf(row, sizeof(row), "init-region %s address=0x%llx query-result=%d",
+            label, static_cast<unsigned long long>(address), static_cast<int>(result));
+    }
+    startup_trace(row);
+}
+
 class StartupWatchdog {
 public:
     StartupWatchdog() {
@@ -215,6 +243,10 @@ public:
                     }
                     lock.unlock();
                     startup_trace(row);
+                    if (result == KERN_SUCCESS) {
+                        trace_startup_region("pc", arm_thread_state64_get_pc(state));
+                        trace_startup_region("lr", arm_thread_state64_get_lr(state));
+                    }
                     lock.lock();
                 }
             });
@@ -263,6 +295,15 @@ void trace_loaded_images() {
         for (uint32_t index = 0; index < mh->ncmds && remaining >= sizeof(load_command); ++index) {
             const auto* lc = reinterpret_cast<const load_command*>(command);
             if (lc->cmdsize < sizeof(load_command) || lc->cmdsize > remaining) break;
+            if (lc->cmd == LC_UUID && lc->cmdsize >= sizeof(uuid_command)) {
+                const auto* uuid = reinterpret_cast<const uuid_command*>(lc);
+                char hex[33]{};
+                for (size_t byte = 0; byte < 16; ++byte) {
+                    std::snprintf(hex + byte * 2, 3, "%02x", static_cast<unsigned>(uuid->uuid[byte]));
+                }
+                std::snprintf(row, sizeof(row), "image-uuid %s %s", hex, base);
+                startup_trace(row, false);
+            }
             if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(segment_command_64)) {
                 const auto* segment = reinterpret_cast<const segment_command_64*>(command);
                 if (segment->initprot & VM_PROT_EXECUTE) {

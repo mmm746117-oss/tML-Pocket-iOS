@@ -68,3 +68,15 @@ for symbol in _coreclr_initialize _coreclr_execute_assembly _VSD_ResolveWorker; 
 done
 tar -czf "$WORK/coreclr-ios-arm64-jit-only.tar.gz" -C "$STAGE" native bcl
 shasum -a 256 "$WORK/coreclr-ios-arm64-jit-only.tar.gz"
+
+# Preserve matching symbols for offline crash diagnosis, never in the IPA.
+DIAG="$WORK/symbolication"
+mkdir -p "$DIAG"
+for lib in libcoreclr.dylib libclrjit.dylib; do
+    xcrun dwarfdump --uuid "$PRODUCT/$lib" > "$DIAG/$lib.uuid.txt" || true
+    xcrun nm -n -U "$PRODUCT/$lib" > "$DIAG/$lib.symbols.txt" || true
+    if [[ -s "$PRODUCT/$lib.dwarf" ]]; then
+        cp "$PRODUCT/$lib.dwarf" "$DIAG/"
+        xcrun dwarfdump --uuid "$DIAG/$lib.dwarf" > "$DIAG/$lib.dwarf.uuid.txt" || true
+    fi
+done
