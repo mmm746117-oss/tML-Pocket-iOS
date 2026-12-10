@@ -77,6 +77,19 @@ jobs:
         run: brew install cmake ninja pkg-config
       - name: Build clean JIT-only CoreCLR overlay
         run: bash ios/scripts/build-jit-only-overlay.sh
+      - name: Preserve compiled runtime products for packaging failure analysis
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jit-only-raw-products
+          path: |
+            build/jit-only/runtime-src/artifacts/bin/coreclr/ios.arm64.Release/libcoreclr.dylib
+            build/jit-only/runtime-src/artifacts/bin/coreclr/ios.arm64.Release/libclrjit.dylib
+            build/jit-only/runtime-src/artifacts/bin/coreclr/ios.arm64.Release/IL/System.Private.CoreLib.dll
+            build/jit-only/runtime-src/artifacts/obj/coreclr/ios.arm64.Release/CMakeCache.txt
+            build/jit-only/coreclr-symbols.txt
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload pinned-source runtime candidate
         uses: actions/upload-artifact@v4
         with:

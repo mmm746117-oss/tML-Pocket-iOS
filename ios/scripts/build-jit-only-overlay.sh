@@ -41,20 +41,25 @@ for lib in libcoreclr.dylib libclrjit.dylib; do
         exit 1
     fi
     cp "$PRODUCT/$lib" "$STAGE/native/$lib"
-    lipo -verify_arch arm64 "$STAGE/native/$lib"
+    # Apple's lipo takes the input filename before its operation. Use the
+    # same exact architecture check as the existing final IPA verifier.
+    if [[ "$(xcrun lipo "$STAGE/native/$lib" -archs)" != "arm64" ]]; then
+        echo "Expected a single arm64 slice: $STAGE/native/$lib" >&2
+        exit 1
+    fi
 done
 if [[ -e "$PRODUCT/libclrinterpreter.dylib" ]]; then
     echo "Unexpected separate interpreter in clean runtime output" >&2
     exit 1
 fi
-CORELIB="$(find "$PRODUCT" -maxdepth 3 -name System.Private.CoreLib.dll -print -quit)"
-if [[ -z "$CORELIB" || ! -s "$CORELIB" ]]; then
+CORELIB="$PRODUCT/IL/System.Private.CoreLib.dll"
+if [[ ! -s "$CORELIB" ]]; then
     echo "Missing built System.Private.CoreLib.dll under $PRODUCT" >&2
     exit 1
 fi
 cp "$CORELIB" "$STAGE/bcl/System.Private.CoreLib.dll"
 # Validate the same dispatch implementation as final IPA verification.
-nm -U "$STAGE/native/libcoreclr.dylib" > "$WORK/coreclr-symbols.txt"
+xcrun nm -U "$STAGE/native/libcoreclr.dylib" > "$WORK/coreclr-symbols.txt"
 for symbol in _coreclr_initialize _coreclr_execute_assembly _VSD_ResolveWorker; do
     if ! grep -Eq "[[:space:]]$symbol$" "$WORK/coreclr-symbols.txt"; then
         echo "Missing required native symbol: $symbol" >&2
