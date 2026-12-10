@@ -64,7 +64,10 @@ jobs:
   jit-only-overlay:
     needs: changes
     if: needs.changes.outputs.build == 'true' && ((github.event_name == 'pull_request' && github.head_ref == 'qualification/native-ios') || (github.event_name == 'workflow_dispatch' && inputs.jit_only))
-    runs-on: macos-15
+    # Use the same selectable Apple host as IPA packaging. The default Intel
+    # runner has completed qualification builds; the macos-15 ARM pool twice
+    # cancelled the overlay before assigning a runner. Target remains ios-arm64.
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 90
     permissions:
       contents: read
